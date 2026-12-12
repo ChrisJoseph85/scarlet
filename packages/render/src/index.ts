@@ -32,5 +32,6 @@ export { graphicRenderInput } from "./graphicKey.js";
 export { graphicFileStamp, rememberGraphicStamp } from "./graphicStamp.js";
 export { packSeekableGraphic, openSeekableGraphic, seekableGraphicsSupported, extractSeekableGraphic, type SeekableGraphic } from "./seekableGraphic.js";
 export * from "./pngMeta.js";
+export { hasVisibleCaptions } from "./captionCues.js";
 export * from "./chromeCaptions.js";
 export { isAllowedPublicRequestUrl, isForbiddenHostname, isPublicIp, resolvePublicHost, startPublicWebProxy, type PublicWebProxy } from "./publicWebProxy.js";

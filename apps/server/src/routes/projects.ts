@@ -14,7 +14,7 @@ import { prepareWorkspaceGraphics } from "../services/graphicArchive.js";
 import { holdProjectEditing, resumeProjectEditing, resumeProjectTranscriptions } from "../services/taskRecovery.js";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { EditActionRequest, EditReviewRequest, RunChoice, threadTimelineSteps, type EditRef, type Thread, type KeptCallRanges, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
+import { EditActionRequest, EditReviewRequest, RunChoice, listForThread, THREADS_PER_EDIT_REQUEST, threadTimelineSteps, type EditRef, type Thread, type KeptCallRanges, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
 import { awaitingVideoFormat } from "../services/filesOnTheWay.js";
 import { createProject, hasInitialTimeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
@@ -207,15 +207,16 @@ export function projectRoutes(ctx: Ctx) {
     const changeId = c.req.query("changeId");
     const spot = optionalNumberParam(c.req.query("spot"), "spot");
     const before = changeId && spot !== undefined ? { changeId, spot } : c.req.query("before") === "list" ? "list" : undefined;
-    const { version, lists, keptCalls, failed } = await editLists(c.req.param("id"), [id], before);
-    const error = failed.get(id);
+    const result = await editLists(c.req.param("id"), [id], before);
+    const error = result.failed.get(id);
     if (error) throw error;
-    if (!Object.hasOwn(lists, id)) throw notFound("thread");
-    return c.json({ version, edits: lists[id], ...(Object.hasOwn(keptCalls, id) && { keptCalls: keptCalls[id] }) });
+    const list = listForThread(result, id);
+    if (!list) throw notFound("thread");
+    return c.json(list);
   });
 
   r.post("/projects/:id/thread-edits", async c => {
-    const { threads, before } = await jsonBody(c, z.object({ threads: z.array(z.string()).min(1).max(64), before: z.literal("list").optional() }));
+    const { threads, before } = await jsonBody(c, z.object({ threads: z.array(z.string()).min(1).max(THREADS_PER_EDIT_REQUEST), before: z.literal("list").optional() }));
     const { version, lists, keptCalls, failed } = await editLists(c.req.param("id"), threads, before);
     for (const [id, error] of failed) ctx.log(`[error] edit list for thread ${id}: ${error.stack ?? error.message}`);
     return c.json({ version, lists, ...(Object.keys(keptCalls).length && { keptCalls }), ...(failed.size > 0 && { failed: Object.fromEntries([...failed].map(([id, error]) => [id, error.message || "internal error"])) }) });

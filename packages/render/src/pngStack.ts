@@ -1,8 +1,8 @@
 import { once } from "node:events";
 import { Readable } from "node:stream";
-import { createDeflate, createInflate, crc32 } from "node:zlib";
+import { createDeflate, createInflate } from "node:zlib";
+import { PNG_SIGNATURE, pngChunk, pngImage, unfilterRow } from "./png.js";
 
-const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 /** The most bytes of compressed picture one IDAT chunk holds in a joined picture. */
 const IDAT_BYTES = 8 * 1024 * 1024;
 
@@ -10,24 +10,12 @@ interface PngParts { width: number; height: number; channels: 3 | 4; idat: Buffe
 
 /** The size, layout and compressed rows of a PNG Chrome wrote: 8-bit RGB or RGBA, not interlaced. */
 function pngParts(png: Buffer): PngParts {
-  if (png.length < 33 || !png.subarray(0, 8).equals(SIGNATURE)) throw new Error("Not a PNG picture.");
-  let header: Omit<PngParts, "idat"> | undefined;
-  const idat: Buffer[] = [];
-  for (let offset = 8; offset + 12 <= png.length;) {
-    const length = png.readUInt32BE(offset), type = png.toString("latin1", offset + 4, offset + 8), start = offset + 8;
-    if (start + length + 4 > png.length) throw new Error("A PNG picture ends early.");
-    if (type === "IHDR") {
-      const bitDepth = png[start + 8], colorType = png[start + 9], interlace = png[start + 12];
-      if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6) || interlace !== 0) {
-        throw new Error(`Can't join a PNG picture of bit depth ${bitDepth}, colour type ${colorType}${interlace ? ", interlaced" : ""}.`);
-      }
-      header = { width: png.readUInt32BE(start), height: png.readUInt32BE(start + 4), channels: colorType === 6 ? 4 : 3 };
-    } else if (type === "IDAT") idat.push(png.subarray(start, start + length));
-    else if (type === "IEND") break;
-    offset = start + length + 4;
+  const { width, height, bitDepth, colorType, interlace, idat } = pngImage(png);
+  if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6) || interlace !== 0) {
+    throw new Error(`Can't join a PNG picture of bit depth ${bitDepth}, colour type ${colorType}${interlace ? ", interlaced" : ""}.`);
   }
-  if (!header || !idat.length) throw new Error("A PNG picture has no pixels.");
-  return { ...header, idat };
+  if (!idat.length) throw new Error("A PNG picture has no pixels.");
+  return { width, height, channels: colorType === 6 ? 4 : 3, idat };
 }
 
 /** Each row of a PNG's pixels as stored: its filter byte, then its filtered bytes. */
@@ -41,25 +29,6 @@ async function* storedRows(parts: PngParts): AsyncGenerator<Buffer> {
     carry = Buffer.from(data.subarray(at));
   }
   if (rows < parts.height) throw new Error("A PNG picture has fewer rows than it says.");
-}
-
-function paeth(a: number, b: number, c: number): number {
-  const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
-  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
-}
-
-/** One row's pixels from its stored bytes, `prior` being the row above's pixels (zeros for the first). */
-function unfilter(row: Buffer, prior: Uint8Array, channels: number, out: Uint8Array): void {
-  const filter = row[0]!;
-  if (filter > 4) throw new Error(`A PNG picture has an unknown row filter ${filter}.`);
-  for (let i = 0; i < out.length; i++) {
-    const x = row[i + 1]!, left = i >= channels ? out[i - channels]! : 0, up = prior[i]!;
-    out[i] = (filter === 0 ? x
-      : filter === 1 ? x + left
-      : filter === 2 ? x + up
-      : filter === 3 ? x + ((left + up) >> 1)
-      : x + paeth(left, up, i >= channels ? prior[i - channels]! : 0)) & 0xff;
-  }
 }
 
 /**
@@ -79,11 +48,11 @@ async function* joinedRows(parts: PngParts, channels: 3 | 4): AsyncGenerator<Buf
       const filter = row[0];
       if (filter === 0 || filter === 1) yield row;
       else if (filter === 2 || filter === 4) yield Buffer.concat([Buffer.of(filter === 2 ? 0 : 1), row.subarray(1)]);
-      else { unfilter(row, prior, parts.channels, pixels); yield Buffer.concat([Buffer.of(0), pixels]); }
+      else { unfilterRow(row, prior, parts.channels, pixels); yield Buffer.concat([Buffer.of(0), pixels]); }
       first = false;
       continue;
     }
-    unfilter(row, prior, parts.channels, pixels);
+    unfilterRow(row, prior, parts.channels, pixels);
     for (let x = 0; x < width; x++) {
       widened[x * 4] = pixels[x * 3]!; widened[x * 4 + 1] = pixels[x * 3 + 1]!; widened[x * 4 + 2] = pixels[x * 3 + 2]!; widened[x * 4 + 3] = 255;
     }
@@ -95,15 +64,6 @@ async function* joinedRows(parts: PngParts, channels: 3 | 4): AsyncGenerator<Buf
     [prior, pixels] = [pixels, prior];
     [above, widened] = [widened, above];
   }
-}
-
-function chunk(type: string, data: Buffer): Buffer {
-  const head = Buffer.alloc(8);
-  head.writeUInt32BE(data.length, 0);
-  head.write(type, 4, "latin1");
-  const tail = Buffer.alloc(4);
-  tail.writeUInt32BE(crc32(data, crc32(head.subarray(4))), 0);
-  return Buffer.concat([head, data, tail]);
 }
 
 /**
@@ -142,6 +102,6 @@ export async function stackPngs(pngs: Buffer[]): Promise<Buffer> {
   header[9] = channels === 4 ? 6 : 2;
   const data = Buffer.concat(compressed);
   const idat: Buffer[] = [];
-  for (let at = 0; at < data.length; at += IDAT_BYTES) idat.push(chunk("IDAT", data.subarray(at, at + IDAT_BYTES)));
-  return Buffer.concat([SIGNATURE, chunk("IHDR", header), ...idat, chunk("IEND", Buffer.alloc(0))]);
+  for (let at = 0; at < data.length; at += IDAT_BYTES) idat.push(pngChunk("IDAT", data.subarray(at, at + IDAT_BYTES)));
+  return Buffer.concat([PNG_SIGNATURE, pngChunk("IHDR", header), ...idat, pngChunk("IEND", Buffer.alloc(0))]);
 }

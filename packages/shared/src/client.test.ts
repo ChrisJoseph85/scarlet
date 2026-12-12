@@ -90,6 +90,39 @@ describe("settings reads", () => {
 });
 
 describe("workspace edit lists", () => {
+  it("splits on the 65th distinct thread and keeps list, full and single-edit reads separate", async () => {
+    const { client, calls } = engine(c => {
+      if (c.method === "GET") return json({ version: "single", edits: [] });
+      const { threads, before } = c.body as { threads: string[]; before?: string };
+      return json({ version: before ?? "full", lists: Object.fromEntries(threads.map(id => [id, []])) });
+    });
+    const ids = Array.from({ length: 66 }, (_, i) => "t" + i);
+    const full = ids.slice(0, 64).map(id => client.threadEdits("p", id));
+    full.push(client.threadEdits("p", "t0"), client.threadEdits("p", "t64"), client.threadEdits("p", "t65"));
+    const list = ["t0", "t1"].map(id => client.threadEdits("p", id, "list"));
+    const detail = client.threadEdits("p", "t/0", { changeId: "c", spot: 0 });
+    expect((await detail).version).toBe("single");
+    expect((await Promise.all(full)).every(row => row.version === "full")).toBe(true);
+    expect((await Promise.all(list)).map(row => row.version)).toEqual(["list", "list"]);
+    expect(calls.map(c => c.body ?? c.path)).toEqual([
+      "/projects/p/threads/t%2F0/edits?changeId=c&spot=0",
+      { threads: ids.slice(0, 64) }, { threads: ids.slice(64) }, { threads: ["t0", "t1"], before: "list" },
+    ]);
+  });
+
+  it("only reads a thread's own rows and kept calls, including names shared with object properties", async () => {
+    const { client } = engine(() => json({
+      version: "v1", lists: { ["__proto__"]: [], constructor: [] },
+      keptCalls: { ["__proto__"]: { one: { start: 1, end: 2 } } }, failed: {},
+    }));
+    const [special, plain, missing] = await Promise.all([
+      client.threadEdits("p", "__proto__"), client.threadEdits("p", "constructor"), failure(client.threadEdits("p", "toString")),
+    ]);
+    expect(special.keptCalls).toEqual({ one: { start: 1, end: 2 } });
+    expect(plain).toEqual({ version: "v1", edits: [] });
+    expect(missing.status).toBe(404);
+  });
+
   it("batches independent reads per project and revalidates a later request", async () => {
     const ranges = { "pass/1": { start: 5, end: 6 } };
     const { client, calls } = engine(c => c.method === "POST"

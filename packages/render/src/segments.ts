@@ -12,7 +12,8 @@ import { isPlaybackWindow, mergeRanges, planPlaybackSegments, planSegments, sour
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { hdrEncoder } from "./hdrExport.js";
 import { withRenderEncoder, type VideoEncoder } from "./encoder.js";
-import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
+import { hasVisibleCaptions } from "./captionCues.js";
+import { captionRendererKind } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, runFields, sampleCount, spawnObserver } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
 import { deliveryRuns, nativeMovie, nativePictureKey, nativeUhdDelivery, pictureConcurrency } from "./nativeMovie.js";

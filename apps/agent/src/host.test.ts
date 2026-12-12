@@ -1599,7 +1599,7 @@ it("keeps a warm completed task workspace alive for a follow-up sessionWorkspace
   const warmUntil = new Date(Date.now() + 5 * 60_000).toISOString();
   const t1 = { ...task, id: "tsk_warm_1" };
   const t2 = { ...task, id: "tsk_warm_2", instruction: "Tighten the outro too" };
-  srv.queue.splice(0, srv.queue.length, t1, t2);
+  srv.queue.splice(0, srv.queue.length, t1);
   let promptCalls = 0;
   srv.onPrompt = (id) => {
     promptCalls++;
@@ -1617,10 +1617,6 @@ it("keeps a warm completed task workspace alive for a follow-up sessionWorkspace
   const ttls: Array<boolean | undefined> = [];
   const resumes: Array<string | undefined> = [];
   const client = new ScarletClient({ baseUrl: srv.server.url, token: "t" });
-  let completed = 0;
-  const bothDone = new Promise<void>((resolve) => {
-    srv.events.on("complete", () => { if (++completed === 2) resolve(); });
-  });
   const host = new AgentHost({
     client,
     config: { server: srv.server.url, token: "t", hostId: "host_1" },
@@ -1629,15 +1625,10 @@ it("keeps a warm completed task workspace alive for a follow-up sessionWorkspace
       cwds.push(opts.cwd);
       ttls.push(opts.extendedCacheTtl);
       resumes.push(opts.resumeSession);
-      // Simulate control files inside .scarlet and a warm artifact left in cwd.
-      const ctrlDir = join(opts.cwd, ".scarlet");
-      await mkdir(ctrlDir, { recursive: true });
-      await writeFile(join(ctrlDir, "mcp.json"), "{}");
       if (cwds.length === 1) {
-        await writeFile(join(opts.cwd, "session-marker.txt"), "kept");
-      } else {
-        // Control files from turn 1 must already have been removed, while session workspace stayed alive.
-        expect(await readFile(join(opts.cwd, "session-marker.txt"), "utf8")).toBe("kept");
+        await mkdir(join(opts.cwd, ".scarlet"), { recursive: true });
+        await writeFile(join(opts.cwd, ".scarlet", "mcp.json"), "{}");
+        await writeFile(join(opts.cwd, "artifacts", "session-marker.txt"), "kept");
       }
       return { ok: true, summary: "Done", sessionId: "sess_warm_1" };
     },
@@ -1648,7 +1639,17 @@ it("keeps a warm completed task workspace alive for a follow-up sessionWorkspace
     idlePollMs: 5,
     log: () => undefined,
   });
-  await startHostAndWait(host, Promise.race([bothDone, new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("aborted"))))]));
+  // The mock offers everything in its queue immediately. A follow-up only exists once the first run is done.
+  await startHostAndWait(host, once(srv.events, "complete", { signal }));
+  await vi.waitFor(() => expect(host.runningTaskIds).toEqual([]));
+  expect(srv.completes).toMatchObject([{ state: "done" }]);
+  expect(await readdir(cwds[0]!)).toEqual(["artifacts"]);
+  expect(await readFile(join(cwds[0]!, "artifacts", "session-marker.txt"), "utf8")).toBe("kept");
+
+  const followUp = once(srv.events, "complete", { signal });
+  srv.queue.push(t2);
+  await followUp;
+  expect(srv.completes).toMatchObject([{ state: "done" }, { state: "done" }]);
   expect(promptCalls).toBe(2);
   expect(cwds).toHaveLength(2);
   expect(cwds[1]).toBe(cwds[0]);

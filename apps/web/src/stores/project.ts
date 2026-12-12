@@ -23,18 +23,20 @@ import type {
 } from "@scarlet/shared";
 import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline } from "@scarlet/timeline";
 import { api, errorMessage } from "../lib/client";
-import { parseTimestamp } from "../lib/format";
 import { syncServerUnkept } from "../lib/keptEdits";
 import { reportPlaybackRenderProgress } from "../lib/playbackProgress";
 import { subscribeProject } from "../lib/realtime";
 import { mergeTaskEvents } from "../lib/taskActivity";
 import { failure, requestLog } from "../lib/requestLog";
-import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, sameVersion, upsert, upsertAnswered, upsertEditingTasks } from "./projectHelpers";
+import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, reuseRows, sameVersion, upsert, upsertAnswered, upsertEditingTasks } from "./projectHelpers";
+import { mergeFullRenders, playbackOnLoad, playbackOnMediaUpdate, selectHeadRender, selectRender } from "./projectPlayback";
 import { moveUndoHistory } from "../lib/undo";
 import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
 import { useUiStore } from "./ui";
 import { onlineAgents, useHostsStore, type OnlineAgent } from "./hosts";
 import { newProjectModel, useModelPreferences } from "./modelPicker";
+
+export { selectHeadRender, selectRender };
 
 type Status = "idle" | "loading" | "ready" | "error";
 
@@ -179,26 +181,6 @@ export async function linkedProjectDefaults(client: Pick<typeof api, "hosts">) {
   return newProjectDefaults(onlineAgents(report?.hosts ?? []));
 }
 
-function playbackSourceChanged(prior: MediaAsset, media: MediaAsset) {
-  return (prior.audioTrack ?? 0) !== (media.audioTrack ?? 0) ||
-    prior.path !== media.path || (prior.hash && media.hash && prior.hash !== media.hash) ||
-    (prior.fingerprintStamp && media.fingerprintStamp && (
-      prior.fingerprintStamp.size !== media.fingerprintStamp.size ||
-      prior.fingerprintStamp.mtimeMs !== media.fingerprintStamp.mtimeMs ||
-      prior.fingerprintStamp.ctimeMs !== media.fingerprintStamp.ctimeMs));
-}
-
-/** A fresh snapshot needn't replace the unchanged rows, or the whole list if none changed. */
-function reuseRows<T extends { id: string }>(previous: T[], incoming: T[]): T[] {
-  if (previous === incoming) return previous;
-  const byId = new Map(previous.map(row => [row.id, row]));
-  const next = incoming.map(row => {
-    const old = byId.get(row.id);
-    return old && JSON.stringify(old) === JSON.stringify(row) ? old : row;
-  });
-  return next.length === previous.length && next.every((row, i) => row === previous[i]) ? previous : next;
-}
-
 /** Only the media list and workspace reads check disk. Clear just the flag on links untouched since that read began. */
 function recoveredLinks(live: MediaAsset[], before: MediaAsset[], checked: MediaAsset[]) {
   const missing = new Set(before.filter(m => m.storage === "linked" && m.missing));
@@ -272,20 +254,12 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const cur = get().current;
     if (cur?.id === projectId) set({ current: { ...cur, ...fn(cur) } });
   };
-  // A track change or relink can leave the timeline version untouched. Invalidate
-  // the open comparisons as well as the working cut, once per actual source change
-  // (the same update can arrive over both the socket and the save response).
   const updateMedia = (projectId: string, media: MediaAsset) => {
     const cur = get().current;
     if (cur?.id !== projectId) return;
-    const prior = cur.media.find(m => m.id === media.id);
-    const changed = prior && playbackSourceChanged(prior, media);
-    patch(projectId, d => ({
-      media: upsert(d.media, media),
-      ...(changed && { fullRenderKeys: undefined, renderSettingsRevision: (d.renderSettingsRevision ?? 0) + 1,
-        sourcePreviewRevisions: { ...d.sourcePreviewRevisions, [media.id]: (d.sourcePreviewRevisions?.[media.id] ?? 0) + 1 } }),
-    }));
-    if (changed) void get().refreshFullRenders();
+    const update = playbackOnMediaUpdate(cur, media);
+    patch(projectId, () => update);
+    if (update.renderSettingsRevision !== undefined) void get().refreshFullRenders();
   };
   // A second pick is in effect immediately, but must reach the same computer after the first, even if it failed.
   const saveModel = async (projectId: string, body: UpdateProjectRequest) => {
@@ -308,6 +282,14 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     } finally {
       if (modelWrites.get(projectId)?.request === request) modelWrites.delete(projectId);
     }
+  };
+  const addToLibrary = (project: Project, mediaCount: number) => {
+    listRevision++;
+    const { id, name, settings, head, mediaPaused, createdAt, updatedAt } = project;
+    const summary: ProjectSummary = { id, name, settings, head, mediaPaused, createdAt, updatedAt, mediaCount,
+      poster: null, pendingChanges: 0, openNotes: 0 };
+    set({ list: [summary, ...get().list.filter(p => p.id !== id)], listStatus: "ready" });
+    return project;
   };
   const refreshListActivity = (projectId: string) => {
     // A Projects read may have counted activity from before the request changed it.
@@ -439,6 +421,36 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       if (now?.id === projectId && now.project.head === head) void get().refreshHead(projectId).catch(headUnread(projectId, head, tries + 1));
     }, wait) };
   };
+  // Snapshot before calling the client. The demo can mutate the project it was given.
+  const branchSnapshot = ({ id, project }: ProjectData) => ({
+    id, head: project.head, settings: JSON.stringify(project.settings),
+  });
+  // Switching mixes and deleting one both select a working cut. The library keeps its order.
+  const showBranch = (before: ReturnType<typeof branchSnapshot>, project: Project) => {
+    showRewritten(before.id, project);
+    const list = get().list, was = list.find(p => p.id === before.id);
+    if (was) {
+      const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
+      set({ list: list.map(p => p === was ? saved : p) });
+    }
+    void get().loadBranches().catch(() => {});
+    if (project.head !== before.head) return get().refreshHead(before.id).catch(headUnread(before.id, project.head));
+    if (JSON.stringify(project.settings) !== before.settings) void get().refreshFullRenders();
+  };
+  // An undo, rejection or edge move was saved. Use the returned timeline when available, otherwise
+  // retry the read independently of the save so a failed refresh never rolls back the edit.
+  const showEdit = (id: string, { project, change, timeline }: { project: Project; change: Change; timeline?: Timeline }) => {
+    replaceChange(change);
+    showRewritten(id, project);
+    if (!showReturnedTimeline(id, timeline)) return get().refreshHead(id).catch(headUnread(id, get().current?.project.head));
+  };
+  const saveAdjustment = async (id: string, request: Promise<{ project: Project; change: Change }>) => {
+    const { project, change } = await trackSave(request);
+    const refresh = showEdit(id, { project, change });
+    // A drag can continue before the new timeline arrives. Pulling the edge to zero closes the edit.
+    if (change.rejects) await refresh;
+    return { version: change.appliedVersion ?? change.toVersion, rejected: !!change.rejects };
+  };
   /**
    * Reading the open project anew failed, and nothing on screen says so or offers Retry. Until it is read, what Scarlet
    * did while the socket was down is missing and a run that finished reads as working, so the store tries again by
@@ -471,13 +483,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         // A single active project can change on every poll and move to the top.
         // Keep the other summaries so their cards can stay as they are.
         const state = get();
-        const previous = new Map(state.list.map(p => [p.id, p]));
-        const list = projects.map(p => {
-          const old = previous.get(p.id);
-          return old && JSON.stringify(old) === JSON.stringify(p) ? old : p;
-        });
-        if (state.listStatus === "ready" && !state.listError &&
-            state.list.length === list.length && list.every((p, i) => p === state.list[i])) return;
+        const list = reuseRows(state.list, projects);
+        if (state.listStatus === "ready" && !state.listError && list === state.list) return;
         set({ list, listStatus: "ready", listError: null });
       }).catch(err => {
         if (client === api && revision === listRevision) set({ listStatus: "error", listError: errorMessage(err) });
@@ -491,19 +498,11 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     },
     async createProject(body) {
       const { project } = await trackSave(api.createProject({ ...body, ...newProjectDefaults() }));
-      listRevision++;
-      const summary: ProjectSummary = { id: project.id, name: project.name, settings: project.settings, head: project.head, mediaPaused: project.mediaPaused,
-        createdAt: project.createdAt, updatedAt: project.updatedAt, mediaCount: 0, poster: null, pendingChanges: 0, openNotes: 0 };
-      set({ list: [summary, ...get().list.filter(p => p.id !== project.id)], listStatus: "ready" });
-      return project;
+      return addToLibrary(project, 0);
     },
     async createSampleProject() {
       const { project } = await trackSave(api.createSampleProject(newProjectDefaults()));
-      listRevision++;
-      const summary: ProjectSummary = { id: project.id, name: project.name, settings: project.settings, head: project.head, mediaPaused: project.mediaPaused,
-        createdAt: project.createdAt, updatedAt: project.updatedAt, mediaCount: project.media.length, poster: null, pendingChanges: 0, openNotes: 0 };
-      set({ list: [summary, ...get().list.filter(p => p.id !== project.id)], listStatus: "ready" });
-      return project;
+      return addToLibrary(project, project.media.length);
     },
     async deleteProject(id) {
       await trackSave(api.deleteProject(id));
@@ -557,12 +556,15 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         // workspace so a reconnect never swaps it for a stream just to put the same file back.
         const before = same ? get().current : null;
         const movie = selectHeadRender(before);
-        const check = movie?.state === "done" ? client.renders(id, { kind: "full", version: "head" }).catch(() => undefined) : undefined;
+        const check = movie?.state === "done" ? {
+          movieId: movie.id, keys: before?.fullRenderKeys,
+          read: client.renders(id, { kind: "full", version: "head" }).catch(() => undefined),
+        } : undefined;
         const earlyHistory = tab ? history() : undefined;
         // A failed or superseded workspace can leave this promise without an await below.
         void earlyHistory?.catch(() => {});
         const detail = await workspace;
-        const checked = check && before?.fullRenderKeys?.context === fullRenderContext(detail.project) ? await check : undefined;
+        const checked = check && check.keys?.context === fullRenderContext(detail.project) ? await check.read : undefined;
         if (request !== projectLoad || client !== api) return;
         versionLookup = undefined;
         const prev = same || restored ? get().current : null;
@@ -571,45 +573,13 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const project = restored && prev ? takeProject(prev, detail.project, readAt) ?? prev.project
           : heldProject.resetOnLoad(id, detail.project, !!prev);
         const timeline = project.head === detail.project.head ? sameVersion(prev?.timeline, detail.timeline) : prev?.timeline ?? null;
-        const media = restored && prev && (prev.media !== restored.media || project === prev.project)
-          ? prev.media : prev ? reuseRows(prev.media, detail.project.media) : detail.project.media;
-        // A relink or track change can change the picture or sound without changing the cut.
-        let changedRevisions: Record<string, number> | undefined;
-        let sourcesChanged = false;
-        if (prev && media !== prev.media) {
-          const old = new Map(prev.media.map(m => [m.id, m]));
-          sourcesChanged = media.length !== prev.media.length;
-          for (const item of media) {
-            const prior = old.get(item.id);
-            if (!prior) sourcesChanged = true;
-            else if (playbackSourceChanged(prior, item)) {
-              sourcesChanged = true;
-              changedRevisions ??= { ...prev.sourcePreviewRevisions };
-              changedRevisions[item.id] = (changedRevisions[item.id] ?? 0) + 1;
-            }
-          }
-        }
-        let renders: Render[] = [];
-        let fullRenderKeys: FullRenderKeys | undefined;
-        if (!sourcesChanged && prev?.fullRenderKeys && prev.fullRenderKeys.context === fullRenderContext(project)) {
-          if (restored) {
-            renders = prev.renders;
-            fullRenderKeys = prev.fullRenderKeys;
-          } else if (before?.fullRenderKeys === prev.fullRenderKeys && checked?.fullRenderKeys?.context === prev.fullRenderKeys.context) {
-            renders = reuseRows(prev.renders, checked.renders);
-            fullRenderKeys = JSON.stringify(checked.fullRenderKeys) === JSON.stringify(prev.fullRenderKeys)
-              ? prev.fullRenderKeys : checked.fullRenderKeys;
-          }
-        }
-        const verified = check && selectHeadRender({ id, project, renders, fullRenderKeys });
-        const invalidated = sourcesChanged || (check && (verified?.state !== "done" || verified.id !== movie?.id));
+        const playback = playbackOnLoad(prev, { id, project, media: detail.project.media }, restored,
+          check && { movieId: check.movieId, keys: check.keys, result: checked });
         set({
           status: "ready", error: null, errorStatus: null, errorCode: null,
           current: {
-            id, project, timeline, media, playbackWindows: detail.playbackWindows,
+            id, project, timeline, ...playback, playbackWindows: detail.playbackWindows,
             changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [],
-            renders, fullRenderKeys, sourcePreviewRevisions: changedRevisions ?? prev?.sourcePreviewRevisions,
-            renderSettingsRevision: invalidated ? (prev?.renderSettingsRevision ?? 0) + 1 : prev?.renderSettingsRevision,
             learningsStatus: prev?.learnings ? undefined : "loading",
             // Keep the hand-off links with the held totals so a reconnect never counts a child twice.
             handOffs: prev?.handOffs, taskUsage: prev?.taskUsage,
@@ -919,20 +889,12 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async switchBranch(name, opts) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const prevHead = cur.project.head;
-      const prevSettings = JSON.stringify(cur.project.settings);
+      const before = branchSnapshot(cur);
       const endCreate = opts?.from !== undefined ? beginBranchCreate(cur.id, name.trim()) : undefined;
       try {
         const { project } = await trackSave(api.switchBranch(cur.id, name, cur.project.head ?? null, cur.project.branch ?? "main", opts?.from, opts?.settings));
-        showRewritten(cur.id, project);
-        const list = get().list, was = list.find(p => p.id === cur.id);
-        if (was) {
-          const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
-          set({ list: list.map(p => p === was ? saved : p) });
-        }
-        void get().loadBranches().catch(() => {});
-        if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
-        else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
+        const refresh = showBranch(before, project);
+        if (refresh) await refresh;
         return project;
       } finally {
         endCreate?.();
@@ -967,22 +929,14 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       if (!cur) throw new Error("No project is open.");
       const targetId = name === cur.project.branch ? cur.project.branchId : cur.branches?.find(b => b.name === name)?.branchId;
       if (expectedId && targetId && targetId !== expectedId) throw new Error("That mix changed. Open the mix menu and try again.");
-      const prevHead = cur.project.head;
-      const prevSettings = JSON.stringify(cur.project.settings);
+      const before = branchSnapshot(cur);
       const endDelete = beginBranchDelete(cur.id, name);
       try {
         const { project } = await trackSave(api.deleteBranch(cur.id, name, expectedId ?? targetId));
         deleteVersionPlace(cur.id, name);
         moveUndoHistory(cur.id, name, undefined, expectedId ?? targetId);
-        showRewritten(cur.id, project);
-        const list = get().list, was = list.find(p => p.id === cur.id);
-        if (was) {
-          const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
-          set({ list: list.map(p => p === was ? saved : p) });
-        }
-        void get().loadBranches().catch(() => {});
-        if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
-        else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
+        const refresh = showBranch(before, project);
+        if (refresh) await refresh;
         return project;
       } finally {
         endDelete();
@@ -991,41 +945,31 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async historyEdit(version, action) {
       const cur = get().current;
       if (!cur?.project.head) return;
-      const { project, change, timeline } = await trackSave(api.historyEdit(cur.id, version, action, cur.project.head, cur.project.branch ?? "main", { branchId: cur.project.branchId }));
-      replaceChange(change);
-      showRewritten(cur.id, project);
-      if (showReturnedTimeline(cur.id, timeline)) return;
-      // The undo went through. A timeline that can't be read at once is read again, as after an approval.
-      await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
+      const saved = await trackSave(api.historyEdit(cur.id, version, action, cur.project.head, cur.project.branch ?? "main", { branchId: cur.project.branchId }));
+      const refresh = showEdit(cur.id, saved);
+      if (refresh) await refresh;
     },
     async rejectEdits(threadId, head, edits) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project, change, timeline } = await trackSave(api.rejectEdits(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, edits }));
-      replaceChange(change);
-      showRewritten(cur.id, project);
-      if (!showReturnedTimeline(cur.id, timeline)) await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
-      return change.appliedVersion ?? change.toVersion;
+      const saved = await trackSave(api.rejectEdits(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, edits }));
+      const refresh = showEdit(cur.id, saved);
+      if (refresh) await refresh;
+      return saved.change.appliedVersion ?? saved.change.toVersion;
     },
     async adjustCut(threadId, head, cut, removed) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project, change } = await trackSave(api.adjustCut(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, cut, removed }));
-      replaceChange(change);
-      showRewritten(cur.id, project);
-      if (change.rejects) await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
-      else void get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
-      return { version: change.appliedVersion ?? change.toVersion, rejected: !!change.rejects };
+      return saveAdjustment(cur.id, api.adjustCut(cur.id, {
+        expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, cut, removed,
+      }));
     },
     async adjustEdit(threadId, head, edit, nextRange) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project, change } = await trackSave(api.adjustEdit(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, edit, nextRange }));
-      replaceChange(change);
-      showRewritten(cur.id, project);
-      if (change.rejects) await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
-      else void get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
-      return { version: change.appliedVersion ?? change.toVersion, rejected: !!change.rejects };
+      return saveAdjustment(cur.id, api.adjustEdit(cur.id, {
+        expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, edit, nextRange,
+      }));
     },
     async reviseStagedCut(changeId, index, body) {
       const res = await trackSave(api.reviseStagedCut(changeId, index, body));
@@ -1067,16 +1011,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const { renders, fullRenderKeys } = await api.renders(cur.id, { kind: "full", version: "head" });
         const active = get().current;
         if (request !== renderLookup || !active || fullRenderContext(active.project) !== context || fullRenderKeys?.context !== context) return;
-        patch(cur.id, (d) => {
-          const returned = new Set(renders.map(render => render.id));
-          let merged = d.renders.filter(r => !(r.state === "done" && r.version === cur.project.head && r.kind === "full" &&
-            (r.key === fullRenderKeys.preview || r.key === fullRenderKeys.delivery) && !returned.has(r.id) && selectRender(cur, r.id) === r));
-          for (const render of renders) {
-            // Keep any update received over the socket during this lookup.
-            if (selectRender(cur, render.id) === selectRender(d, render.id)) merged = upsert(merged, render);
-          }
-          return { fullRenderKeys, renders: merged };
-        });
+        patch(cur.id, d => ({ fullRenderKeys, renders: mergeFullRenders(cur, d, renders, fullRenderKeys) }));
       } catch {
         // Playback uses segments until the engine confirms a compatible full render.
       }
@@ -1275,26 +1210,3 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     },
   };
 });
-
-/** Convenience selectors. */
-export function selectRender(d: ProjectData | null, id: string | null | undefined): Render | undefined {
-  if (!d || !id) return undefined;
-  return d.renders.find((r) => r.id === id);
-}
-
-export function selectHeadRender(d: Pick<ProjectData, "id" | "project" | "fullRenderKeys" | "renders"> | null, quality?: Render["quality"]): Render | undefined {
-  if (!d || !d.project.head) return undefined;
-  const keys = d.fullRenderKeys;
-  if (!keys || keys.context !== fullRenderContext(d.project)) return undefined;
-  const matchingKeys = quality ? [keys[quality]] : [keys.preview, keys.delivery];
-  const full = d.renders.filter(r => r.projectId === d.id && r.version === d.project.head && r.kind === "full" &&
-    !r.range && r.state !== "cancelled" && matchingKeys.includes(r.key));
-  // Prefer done renders, then running, newest first.
-  full.sort((a, b) => {
-    const rank = (r: Render) => (r.state === "done" ? 0 : r.state === "running" || r.state === "queued" ? 1 : 2);
-    const d1 = rank(a) - rank(b);
-    if (d1 !== 0) return d1;
-    return parseTimestamp(b.createdAt) - parseTimestamp(a.createdAt);
-  });
-  return full[0];
-}

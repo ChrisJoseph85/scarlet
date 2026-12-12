@@ -2,7 +2,7 @@
 import { eased, parseColor, pictureOrder, planTransitions, type Effect, type MediaAsset, type MediaClip, type Project,
   type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
-import { hasVisibleCaptions } from "./chromeCaptions.js";
+import { hasVisibleCaptions } from "./captionCues.js";
 import { effectKind } from "./effects.js";
 import { even, fnum } from "./exec.js";
 import type { GraphOptions } from "./graph.js";

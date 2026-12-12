@@ -15,7 +15,6 @@
 import { rename, rm, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
-import { inflateSync } from "node:zlib";
 import {
   ChromeNotFound,
   chromeCandidates,
@@ -34,12 +33,13 @@ import {
 import { AbortError, FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 import { encodeStill, FrameEncoder } from "./graphicEncoder.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
+import { pngIsFullyOpaque } from "./png.js";
 import { embedCaptureMeta, type CaptureTextBlock } from "./pngMeta.js";
 import { stackPngs } from "./pngStack.js";
 import { isImagePath } from "./probe.js";
 import { isAllowedPublicRequestUrl, startPublicWebProxy } from "./publicWebProxy.js";
 
-export { ChromeNotFound, chromeCandidates, findChrome, hasChrome, pdfPageCount, pdfPages, renderPdfDocument, type GraphicPageOptions };
+export { ChromeNotFound, chromeCandidates, findChrome, hasChrome, pdfPageCount, pdfPages, renderPdfDocument, pngIsFullyOpaque, type GraphicPageOptions };
 
 /**
  * The codec a transparent animated graphic is written in: ProRes 4444 keeps the alpha, and every ffmpeg Scarlet runs
@@ -66,91 +66,6 @@ export const GRAPHIC_OPAQUE_CODEC_ARGS = [
 ];
 
 export type GraphicFormat = "png" | "mp4" | "mov";
-
-const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-function paeth(a: number, b: number, c: number): number {
-  const p = a + b - c;
-  const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
-  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
-}
-
-/**
- * True only when every single pixel in `png` has full opacity (alpha === 255). Returns false on any transparent pixel
- * or any PNG variant it doesn't decode directly, so alpha-bearing graphics always keep their alpha channel.
- */
-export function pngIsFullyOpaque(png: Buffer): boolean {
-  try {
-    if (png.length < 33 || !png.subarray(0, 8).equals(PNG_SIG)) return false;
-    let width = 0, height = 0, bitDepth = 0, colorType = -1, interlace = 0;
-    let hasTrns = false;
-    const idats: Buffer[] = [];
-    let offset = 8;
-    while (offset + 12 <= png.length) {
-      const length = png.readUInt32BE(offset);
-      const type = png.toString("ascii", offset + 4, offset + 8);
-      const start = offset + 8;
-      const end = start + length;
-      if (end + 4 > png.length) return false;
-      if (type === "IHDR") {
-        if (length < 13) return false;
-        width = png.readUInt32BE(start);
-        height = png.readUInt32BE(start + 4);
-        bitDepth = png[start + 8]!;
-        colorType = png[start + 9]!;
-        interlace = png[start + 12]!;
-      } else if (type === "tRNS") {
-        hasTrns = true;
-      } else if (type === "IDAT") {
-        idats.push(png.subarray(start, end));
-      } else if (type === "IEND") {
-        break;
-      }
-      offset = end + 4;
-    }
-    if (!width || !height) return false;
-    if (colorType === 0 || colorType === 2) return !hasTrns;
-    if (colorType !== 6 || bitDepth !== 8 || interlace !== 0 || !idats.length) return false;
-    const raw = inflateSync(Buffer.concat(idats));
-    const stride = width * 4;
-    if (raw.length < height * (stride + 1)) return false;
-    let prev = new Uint8Array(stride);
-    let curr = new Uint8Array(stride);
-    for (let y = 0; y < height; y++) {
-      const rowStart = y * (stride + 1);
-      const filter = raw[rowStart]!;
-      const src = rowStart + 1;
-      if (filter === 0) {
-        curr.set(raw.subarray(src, src + stride));
-      } else if (filter === 1) {
-        for (let i = 0; i < stride; i++) curr[i] = (raw[src + i]! + (i >= 4 ? curr[i - 4]! : 0)) & 0xff;
-      } else if (filter === 2) {
-        for (let i = 0; i < stride; i++) curr[i] = (raw[src + i]! + prev[i]!) & 0xff;
-      } else if (filter === 3) {
-        for (let i = 0; i < stride; i++) {
-          const left = i >= 4 ? curr[i - 4]! : 0;
-          curr[i] = (raw[src + i]! + ((left + prev[i]!) >> 1)) & 0xff;
-        }
-      } else if (filter === 4) {
-        for (let i = 0; i < stride; i++) {
-          const a = i >= 4 ? curr[i - 4]! : 0;
-          const b = prev[i]!;
-          const c = i >= 4 ? prev[i - 4]! : 0;
-          curr[i] = (raw[src + i]! + paeth(a, b, c)) & 0xff;
-        }
-      } else {
-        return false;
-      }
-      for (let i = 3; i < stride; i += 4) {
-        if (curr[i] !== 255) return false;
-      }
-      const swap = prev; prev = curr; curr = swap;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Installed before the graphic's own scripts run so any autonomous `requestAnimationFrame` or `setInterval` loop

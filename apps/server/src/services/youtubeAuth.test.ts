@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,8 +8,6 @@ import { createApp, type ScarletApp } from "../app.js";
 import { editorToken } from "../auth.js";
 import { HttpError } from "../errors.js";
 import {
-  base64Url,
-  createPkcePair,
   getValidYouTubeAccessToken,
   getYouTubeStatus,
   markYouTubeNeedsReconnect,
@@ -170,15 +167,6 @@ afterEach(async () => {
   builtIn.secret = "";
   while (opened.length) await opened.pop()!.ctx.close();
   rmSync(directory, { recursive: true, force: true });
-});
-
-it("encodes PKCE pairs as unpadded base64url with an S256 challenge", () => {
-  expect(base64Url(Buffer.from([0xfb, 0xff, 0xbf]))).toBe("-_-_");
-  expect(base64Url(Buffer.from([0xff]))).toBe("_w");
-  const { codeVerifier, codeChallenge } = createPkcePair();
-  expect(codeVerifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
-  expect(codeChallenge).toBe(createHash("sha256").update(codeVerifier).digest("base64url"));
-  expect(createPkcePair().codeVerifier).not.toBe(codeVerifier);
 });
 
 it("masks short and long client ids in the status hint", async () => {

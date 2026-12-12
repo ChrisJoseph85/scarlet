@@ -8,10 +8,10 @@ import type { EditReviewRequest, UsageCheckpoint } from "./telemetry.js";
 import type { GenerateImageRequest, ImageGenerateResult, Listener, ListenResult, SubmittedImageMeta, WatchResult } from "./capabilities.js";
 import type { HandOffModel, HandOffResult } from "./taskModels.js";
 import type { z } from "zod/v3";
-import { apiPathId, appendFields, ClientTransport, isMissingRouteError, ScarletApiError, withQuery } from "./clientTransport.js";
+import { apiPathId, appendFields, ClientTransport, withQuery } from "./clientTransport.js";
 import type { TranscriptSearchResult } from "./transcriptSearch.js";
-import type { KeptCallRanges } from "./threadTimeline.js";
-import type { EditRef, ThreadEdit } from "./threadEdits.js";
+import { ThreadEditReads, type ThreadEdits } from "./threadEditLists.js";
+import type { EditRef } from "./threadEdits.js";
 import type { StorageCleanup, StorageResponse } from "./storage.js";
 import type { LibraryMediaResponse, VideoFoldersResponse } from "./libraryMedia.js";
 import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, TimelineEdgesRequest, TimelineEdgesResult, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
@@ -81,12 +81,8 @@ function audioExt(audio: Blob): string {
   return ".webm";
 }
 
-type ThreadEdits = { version: string | null; edits: ThreadEdit[]; keptCalls?: KeptCallRanges };
-type ThreadEditLists = { version: string | null; lists: Record<string, ThreadEdit[]>; keptCalls?: Record<string, KeptCallRanges>; failed?: Record<string, string> };
-type ThreadEditBatch = { ids: Set<string>; read: Promise<ThreadEditLists> };
-
 export class ScarletClient extends ClientTransport {
-  private readonly editBatches = new Map<string, ThreadEditBatch>();
+  private readonly editReads = new ThreadEditReads();
 
   /** Bind individual MCP resource lookups and mutations to their owning project. */
   forProject(projectId: string, attempt = this.attempt): ScarletClient {
@@ -153,40 +149,8 @@ export class ScarletClient extends ClientTransport {
   editAction(projectId: string, body: EditActionRequest) {
     return this.post<EditActionResponse>(`/projects/${apiPathId(projectId)}/edits/action`, body);
   }
-  /** Opening the workspace asks for many threads in the same turn. Share the engine's project history
-   * read across them. A thread whose list fails to project fails alone. */
-  async threadEdits(projectId: string, threadId: string, before?: "list" | EditRef): Promise<ThreadEdits> {
-    const path = `/projects/${apiPathId(projectId)}`;
-    const editPath = `${path}/threads/${encodeURIComponent(threadId)}/edits`;
-    if (before && before !== "list") return this.get<ThreadEdits>(withQuery(editPath, { changeId: before.changeId, spot: before.spot }));
-    const single = () => this.get<ThreadEdits>(before ? editPath + "?before=list" : editPath);
-    const batchKey = JSON.stringify([projectId, before]);
-    let batch = this.editBatches.get(batchKey);
-    if (!batch || (batch.ids.size >= 64 && !batch.ids.has(threadId))) {
-      const ids = new Set<string>();
-      const read = Promise.resolve().then(async () => {
-        if (this.editBatches.get(batchKey)?.ids === ids) this.editBatches.delete(batchKey);
-        if (ids.size === 1) {
-          const { version, edits, keptCalls } = await single();
-          return { version, lists: { [threadId]: edits }, ...(keptCalls && { keptCalls: { [threadId]: keptCalls } }) };
-        }
-        return this.post<ThreadEditLists>(`${path}/thread-edits`, { threads: [...ids], ...(before && { before }) });
-      });
-      batch = { ids, read };
-      this.editBatches.set(batchKey, batch);
-    }
-    batch.ids.add(threadId);
-    try {
-      const { version, lists, keptCalls, failed } = await batch.read;
-      if (failed && Object.hasOwn(failed, threadId)) throw new ScarletApiError(500, "internal_error", failed[threadId]!);
-      if (!Object.hasOwn(lists, threadId)) throw new ScarletApiError(404, "not_found", "thread not found");
-      return { version, edits: lists[threadId]!, ...(keptCalls && Object.hasOwn(keptCalls, threadId) && { keptCalls: keptCalls[threadId] }) };
-    } catch (error) {
-      // Clients connected to an older engine can still read each list through its original route. The engine
-      // may name the path decoded or behind a prefix, so only the method and the route's last segment are matched.
-      if (isMissingRouteError(error, message => message.startsWith("no route for POST ") && message.endsWith("/thread-edits"))) return single();
-      throw error;
-    }
+  threadEdits(projectId: string, threadId: string, before?: "list" | EditRef): Promise<ThreadEdits> {
+    return this.editReads.read(this, projectId, threadId, before);
   }
   recordCheckpoint(body: UsageCheckpoint) {
     return this.post<void>("/usage-checkpoints", body);

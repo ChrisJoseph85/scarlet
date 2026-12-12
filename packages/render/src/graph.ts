@@ -49,7 +49,8 @@ import { canZscale, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.j
 import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, usesRampAudio } from "./masterSound.js";
 import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
-import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
+import { hasVisibleCaptions } from "./captionCues.js";
+import { renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
 import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, onCanvasClock, opaqueCanvasSource, opaqueOriginal, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
 import {

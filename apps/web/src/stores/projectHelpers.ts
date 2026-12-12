@@ -30,6 +30,17 @@ export function upsertEditingTasks(before: Task[], live: Task[], changed: Task[]
   }, live);
 }
 
+/** A fresh snapshot needn't replace the unchanged rows, or the whole list if none changed. */
+export function reuseRows<T extends { id: string }>(previous: T[], incoming: T[]): T[] {
+  if (previous === incoming) return previous;
+  const byId = new Map(previous.map(row => [row.id, row]));
+  const next = incoming.map(row => {
+    const old = byId.get(row.id);
+    return old && JSON.stringify(old) === JSON.stringify(row) ? old : row;
+  });
+  return next.length === previous.length && next.every((row, i) => row === previous[i]) ? previous : next;
+}
+
 export function mergeSinceLoad<T extends { id: string }>(snapshot: T[], base: T[], live: T[]): T[] {
   if (base === live) return snapshot;
   const before = new Map(base.map(item => [item.id, item]));

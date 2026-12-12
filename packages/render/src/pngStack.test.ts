@@ -1,5 +1,7 @@
 import { deflateSync, inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { pngIsFullyOpaque } from "./graphic.js";
+import { embedPngText, readPngText } from "./pngMeta.js";
 import { stackPngs } from "./pngStack.js";
 
 type Picture = { width: number; height: number; channels: 3 | 4; pixels: Uint8Array };
@@ -102,5 +104,38 @@ describe("joining pictures top to bottom", () => {
     await expect(stackPngs([encode(noise(4, 2, 3, 8), () => 0), encode(noise(5, 2, 3, 9), () => 0)])).rejects.toThrow(/different widths/);
     await expect(stackPngs([Buffer.from("not a picture")])).rejects.toThrow(/Not a PNG/);
     await expect(stackPngs([])).rejects.toThrow(/No pictures/);
+  });
+});
+
+describe("PNG graphics and captures", () => {
+  it("checks every alpha byte across filtered rows and split chunks, even after tagging or joining", async () => {
+    const image = noise(17, 5, 4, 9);
+    for (let i = 3; i < image.pixels.length; i += 4) image.pixels[i] = 255;
+    const packed = () => encode(image, y => y, { idatBytes: 7 });
+    const opaque = embedPngText(packed(), "scarlet:test", "星");
+    expect(readPngText(opaque, "scarlet:test")).toBe("星");
+    expect(pngIsFullyOpaque(opaque)).toBe(true);
+    const rgb = encode(noise(17, 3, 3, 10), () => 4);
+    expect(pngIsFullyOpaque(await stackPngs([rgb, opaque]))).toBe(true);
+    for (let y = 0; y < image.height; y++) {
+      const alpha = (y + 1) * image.width * 4 - 1;
+      image.pixels[alpha] = 254;
+      expect(pngIsFullyOpaque(packed())).toBe(false);
+      image.pixels[alpha] = 255;
+    }
+  });
+
+  it("keeps alpha for RGB transparency keys and unknown filters, and preserves each reader's error policy", async () => {
+    const rgb = encode(noise(4, 2, 3, 11), () => 0);
+    expect(pngIsFullyOpaque(rgb)).toBe(true);
+    const keyed = Buffer.concat([rgb.subarray(0, 33), chunk("tRNS", Buffer.alloc(6)), rgb.subarray(33)]);
+    expect(pngIsFullyOpaque(keyed)).toBe(false);
+    expect(pngIsFullyOpaque(encode(noise(4, 2, 4, 12), () => 5))).toBe(false);
+
+    const truncated = rgb.subarray(0, 46);
+    expect(pngIsFullyOpaque(truncated)).toBe(false);
+    expect(embedPngText(truncated, "key", "value")).toBe(truncated);
+    expect(readPngText(truncated, "key")).toBeUndefined();
+    await expect(stackPngs([truncated])).rejects.toThrow(/ends early/);
   });
 });

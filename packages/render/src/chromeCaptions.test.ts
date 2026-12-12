@@ -28,7 +28,7 @@ import {
   runCapture,
   segmentKey,
 } from "./index.js";
-import { mergeCaptionStyle } from "./graphCaptions.js";
+import { mergeCaptionStyle } from "./captionCues.js";
 
 const dirs: string[] = [];
 afterEach(() => {

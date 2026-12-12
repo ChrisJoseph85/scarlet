@@ -7,7 +7,7 @@
  * blends cumulative and recent sliding-window pace with zero-lag decay smoothing.
  */
 import type { MediaAsset, Timeline, TimeRange, TransitionPlan } from "@scarlet/timeline";
-import { hasVisibleCaptions } from "./chromeCaptions.js";
+import { hasVisibleCaptions } from "./captionCues.js";
 import { effectKind } from "./effects.js";
 import { clipPlacement, hasAnimatedTransform, usesExtendedMotion } from "./graphTransform.js";
 import { clipLogConversion } from "./logConversion.js";

@@ -1,8 +1,10 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { createProject, emptyTimeline } from "@scarlet/timeline";
+import { createProject, emptyTimeline, planTransitions, type CaptionClip, type Track } from "@scarlet/timeline";
+import { captionFaces, collectVisibleCaptions, hasVisibleCaptions } from "./index.js";
+import { segmentInfo } from "./segmentKey.js";
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
 import { resolveFontFile } from "./fonts.js";
 
@@ -88,4 +90,48 @@ it("resolves nested style guide custom font files and matches requested caption 
   expect(drawtexts).toHaveLength(1);
   expect(drawtexts[0]).toContain("BrandSans-Bold.ttf");
   expect(warnings).toEqual([]);
+});
+
+it("uses the same visible cues and inherited fonts for both renderers and the segment cache", async () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "scarlet-cap-plan-")));
+  dirs.push(tmp);
+  const project = createProject("Captions", { width: 320, height: 180, fps: 30, aspect: "16:9" });
+  const { width, height, fps, sampleRate } = project.settings;
+  const timeline = emptyTimeline(project.id);
+  const cue = (text: string, timelineIn: number, timelineOut: number): CaptionClip =>
+    ({ id: text, text, kind: "caption", enabled: true, timelineIn, timelineOut });
+  const track = (name: string, clips: CaptionClip[]): Track =>
+    ({ id: name, name, kind: "caption", hidden: false, muted: false, clips });
+  timeline.captionStyle = { fontFamily: "Default", uppercase: true };
+  timeline.tracks.push(
+    { ...track("hidden", [cue("hidden", 0, 3)]), hidden: true },
+    track("empty here", [{ ...cue("off", 1, 2), enabled: false }, cue("before", 0, 1), cue("between frames", 1.003, 1.011)]),
+    { ...track("visible", [
+      cue("first", 0.5, 1.01), // Less than half a frame, but present at the first frame.
+      { ...cue("東a", 1.2, 1.5), style: { fontFamily: "Override", uppercase: false } },
+      cue("last", 1.5, 2),
+    ]), captionStyle: { fontWeight: "bold" } },
+  );
+  const range = { start: 1, end: 2 };
+  const opts = { timeline, range, settings: project.settings, width, height, fps, sampleRate, tmp, fontOpts: { fontDirs: [tmp] }, warn: () => {} };
+  const segment = () => segmentInfo(project, timeline, range, tmp, { quality: "preview", captionRenderer: "chrome" },
+    tmp, new Map(), planTransitions(timeline, new Map(), fps), [], () => undefined);
+  expect(hasVisibleCaptions(timeline, range, fps, sampleRate)).toBe(true);
+  expect(collectVisibleCaptions(opts).map(c => [c.trackIndex, c.clip.text, c.style.fontFamily])).toEqual([
+    [1, "first", "Default"], [1, "東a", "Override"], [1, "last", "Default"],
+  ]);
+  const filters = await buildCaptionDrawtexts(opts);
+  expect(filters.map((_, i) => readFileSync(join(tmp, `caption-${i}.txt`), "utf8"))).toEqual(["FIRST", "東a", "LAST"]);
+  expect(captionFaces(timeline, range, project.settings)).toEqual([
+    { fontFamily: "Default", fontWeight: "bold", wide: false },
+    { fontFamily: "Override", fontWeight: "bold", wide: true },
+  ]);
+  expect(segment().drawtext).toBeDefined();
+
+  timeline.tracks.pop();
+  expect(hasVisibleCaptions(timeline, range, fps, sampleRate)).toBe(false);
+  expect(collectVisibleCaptions(opts)).toEqual([]);
+  expect(await buildCaptionDrawtexts(opts)).toEqual([]);
+  expect(captionFaces(timeline, range, project.settings)).toEqual([]);
+  expect(segment().drawtext).toBeUndefined();
 });

@@ -91,3 +91,23 @@ export function createLiveUsageReporter(client: ScarletClient, task: Task, signa
     },
   };
 }
+
+/** Run `run` up to `attempts` times with 250ms linear backoff, respecting `signal`. Returns true on success. */
+export async function retryReport(
+  attempts: number,
+  signal: AbortSignal,
+  opts: { run: () => Promise<void>; onError?: (err: unknown) => void; stopOnAbortAfterFirst?: boolean },
+): Promise<boolean> {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (signal.aborted && (!opts.stopOnAbortAfterFirst || attempt > 0)) return false;
+    try {
+      await opts.run();
+      return true;
+    } catch (err) {
+      if (signal.aborted && !opts.stopOnAbortAfterFirst) return false;
+      opts.onError?.(err);
+      if (attempt < attempts - 1) await delay(250 * (attempt + 1), undefined, { signal }).catch(() => undefined);
+    }
+  }
+  return false;
+}

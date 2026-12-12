@@ -3,8 +3,7 @@
  * recording frame provenance (`media_frame` / `{ mediaId, t, area }`) inside PNG assets without altering pixels.
  */
 
-const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const TEXT_TYPE = Buffer.from("tEXt", "ascii");
+import { PNG_SIGNATURE, pngChunk, pngChunks } from "./png.js";
 
 export const SCARLET_CAPTURE_META_KEY = "scarlet:capture";
 export const SCARLET_MEDIA_META_KEY = "scarlet:media";
@@ -40,83 +39,41 @@ export interface ScarletMediaMeta {
   area?: [number, number, number, number];
 }
 
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function isPng(buf: Buffer): boolean {
-  return buf.length >= 24 && buf.subarray(0, 8).equals(PNG_SIG);
-}
-
 /** Insert or replace a standard PNG `tEXt` chunk right before `IEND`. Returns `png` unchanged if not a valid PNG. */
 export function embedPngText(png: Buffer, keyword: string, value: string): Buffer {
-  if (!isPng(png) || !keyword || keyword.length > 79) return png;
+  if (!keyword || keyword.length > 79) return png;
   const keyPrefix = Buffer.from(`${keyword}\0`, "latin1");
-  const payload = Buffer.concat([keyPrefix, Buffer.from(value, "utf8")]);
-  const chunk = Buffer.alloc(12 + payload.length);
-  chunk.writeUInt32BE(payload.length, 0);
-  TEXT_TYPE.copy(chunk, 4);
-  payload.copy(chunk, 8);
-  chunk.writeUInt32BE(crc32(chunk.subarray(4, 8 + payload.length)), 8 + payload.length);
-
-  const parts: Buffer[] = [png.subarray(0, 8)];
-  let pos = 8;
+  const parts: Buffer[] = [PNG_SIGNATURE];
   let inserted = false;
-  while (pos + 12 <= png.length) {
-    const len = png.readUInt32BE(pos);
-    const total = 12 + len;
-    if (pos + total > png.length) return png;
-    const type = png.toString("ascii", pos + 4, pos + 8);
-    if (type === "tEXt") {
-      const data = png.subarray(pos + 8, pos + 8 + len);
-      if (data.length >= keyPrefix.length && data.subarray(0, keyPrefix.length).equals(keyPrefix)) {
-        pos += total;
-        continue;
+  try {
+    for (const { type, data, bytes } of pngChunks(png)) {
+      if (type === "tEXt" && data.subarray(0, keyPrefix.length).equals(keyPrefix)) continue;
+      if (type === "IEND") {
+        parts.push(pngChunk("tEXt", Buffer.concat([keyPrefix, Buffer.from(value, "utf8")])));
+        inserted = true;
       }
+      parts.push(bytes);
     }
-    if (type === "IEND") {
-      parts.push(chunk);
-      inserted = true;
-    }
-    parts.push(png.subarray(pos, pos + total));
-    pos += total;
+  } catch {
+    return png;
   }
-  if (!inserted) return png;
-  return Buffer.concat(parts);
+  return inserted ? Buffer.concat(parts) : png;
 }
 
 /** Read the UTF-8 string stored in a PNG `tEXt` chunk with the given keyword, or undefined if absent. */
 export function readPngText(png: Buffer, keyword: string): string | undefined {
-  if (!isPng(png) || !keyword) return undefined;
+  if (!keyword) return undefined;
   const keyPrefix = Buffer.from(`${keyword}\0`, "latin1");
-  let pos = 8;
-  while (pos + 12 <= png.length) {
-    const len = png.readUInt32BE(pos);
-    const total = 12 + len;
-    if (pos + total > png.length) return undefined;
-    const type = png.toString("ascii", pos + 4, pos + 8);
-    if (type === "tEXt" && len >= keyPrefix.length) {
-      const data = png.subarray(pos + 8, pos + 8 + len);
-      if (data.subarray(0, keyPrefix.length).equals(keyPrefix)) {
+  try {
+    for (const { type, data } of pngChunks(png)) {
+      if (type === "IEND") break;
+      if (type === "tEXt" && data.subarray(0, keyPrefix.length).equals(keyPrefix)) {
         return data.subarray(keyPrefix.length).toString("utf8");
       }
     }
-    if (type === "IEND") break;
-    pos += total;
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 export function embedCaptureMeta(png: Buffer, meta: ScarletCaptureMeta): Buffer {

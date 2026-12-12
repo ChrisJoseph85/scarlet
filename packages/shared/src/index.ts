@@ -38,6 +38,7 @@ export * from "./inspection.js";
 export * from "./showArea.js";
 export * from "./editingTools.js";
 export * from "./threads.js";
+export { listForThread, THREADS_PER_EDIT_REQUEST } from "./threadEditLists.js";
 export {
   BUILT_IN_COMMANDS,
   builtInCommand,

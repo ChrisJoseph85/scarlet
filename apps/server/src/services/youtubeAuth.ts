@@ -11,15 +11,14 @@
  *   verifies the CSRF `state` parameter in constant time, and closes automatically on
  *   completion, cancellation, timeout, or engine shutdown.
  */
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { YouTubeChannel, YouTubeConfigRequest, YouTubeConnectionStatus } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest, HttpError } from "../errors.js";
 import { clip, throttledPerCtx } from "../logText.js";
-import { restrictWindowsAccess } from "../privateStorage.js";
+import { decryptPayload, readCredentialKey, readPrivateFile, removePrivateFiles, writeCredentials } from "./credentialFiles.js";
+import { callbackHtml, createOAuthChallenge, finishCallbackResponse, matchesOAuthState } from "./desktopOAuth.js";
 import { DEFAULT_YOUTUBE_CLIENT_ID, DEFAULT_YOUTUBE_CLIENT_SECRET } from "./youtubeClient.js";
 
 const storeFailures = throttledPerCtx();
@@ -50,13 +49,6 @@ interface StoredYouTubeAuth {
   customClientId?: string;
   customClientSecret?: string;
   tokens?: StoredTokens;
-}
-
-interface EncryptedEnvelope {
-  v: 2;
-  iv: string;
-  tag: string;
-  data: string;
 }
 
 interface PendingOAuthSession {
@@ -95,99 +87,6 @@ function stateFor(ctx: Ctx): ContextState {
   return state;
 }
 
-// ---------------------------------------------------------------------------
-// Private owner-only encrypted file storage
-// ---------------------------------------------------------------------------
-
-/**
- * The files this process has already made owner-only on Windows. Doing it launches PowerShell and holds the engine
- * until it ends, and these files are read on every status check and several times in a token refresh, so each is
- * restricted as it is written and once more at most, the first time it is read.
- */
-const restrictedOnWindows = new Set<string>();
-
-function protectPrivateFile(file: string, fd: number) {
-  const stat = fstatSync(fd);
-  if (!stat.isFile()) throw new Error("Private credential store must be a regular file.");
-  if (process.platform !== "win32") {
-    if (stat.mode & 0o077) fchmodSync(fd, 0o600);
-    return;
-  }
-  if (restrictedOnWindows.has(file)) return;
-  restrictWindowsAccess(file, "File");
-  restrictedOnWindows.add(file);
-}
-
-export function writePrivateFile(file: string, content: string): void {
-  const tmp = `${file}.${randomUUID()}`;
-  const fd = openSync(tmp, "wx", 0o600);
-  try {
-    try {
-      protectPrivateFile(tmp, fd);
-      writeFileSync(fd, content, "utf8");
-    } finally {
-      closeSync(fd);
-    }
-    // The file moved into place keeps the access it was given, so what was just restricted needn't be again.
-    const restricted = restrictedOnWindows.delete(tmp);
-    restrictedOnWindows.delete(file);
-    renameSync(tmp, file);
-    if (restricted) restrictedOnWindows.add(file);
-  } finally {
-    if (existsSync(tmp)) {
-      try { unlinkSync(tmp); } catch { /* ignore cleanup error */ }
-    }
-  }
-}
-
-export function readPrivateFile(file: string): string | null {
-  if (!existsSync(file)) {
-    // Whatever turns up here later is another file.
-    restrictedOnWindows.delete(file);
-    return null;
-  }
-  if (!lstatSync(file).isFile()) throw new Error("Invalid private credential file.");
-  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    protectPrivateFile(file, fd);
-    return readFileSync(fd, "utf8");
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function ensureKey(keyFile: string): Buffer {
-  const existing = readPrivateFile(keyFile)?.trim();
-  if (existing && /^[a-f0-9]{64}$/i.test(existing)) {
-    return Buffer.from(existing, "hex");
-  }
-  const key = randomBytes(32);
-  writePrivateFile(keyFile, key.toString("hex") + "\n");
-  return key;
-}
-
-export function encryptPayload(keyFile: string, payload: object): string {
-  const key = ensureKey(keyFile);
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const plaintext = Buffer.from(JSON.stringify(payload), "utf8");
-  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const envelope: EncryptedEnvelope = {
-    v: 2,
-    iv: iv.toString("base64"),
-    tag: cipher.getAuthTag().toString("base64"),
-    data: encrypted.toString("base64"),
-  };
-  return JSON.stringify(envelope) + "\n";
-}
-
-export function decryptPayload(keyText: string, obj: Pick<EncryptedEnvelope, "iv" | "tag" | "data">): unknown {
-  const decipher = createDecipheriv("aes-256-gcm", Buffer.from(keyText, "hex"), Buffer.from(obj.iv, "base64"));
-  decipher.setAuthTag(Buffer.from(obj.tag, "base64"));
-  const decrypted = Buffer.concat([decipher.update(Buffer.from(obj.data, "base64")), decipher.final()]).toString("utf8");
-  return JSON.parse(decrypted);
-}
-
 function readStore(ctx: Ctx): StoredYouTubeAuth {
   const raw = readPrivateFile(ctx.paths.youtubeAuth);
   if (!raw?.trim()) return {};
@@ -202,8 +101,8 @@ function readStore(ctx: Ctx): StoredYouTubeAuth {
   if (!parsed || typeof parsed !== "object") return {};
   const obj = parsed as Record<string, unknown>;
   if (obj.v === 2 && typeof obj.iv === "string" && typeof obj.tag === "string" && typeof obj.data === "string") {
-    const keyText = readPrivateFile(ctx.paths.youtubeKey)?.trim();
-    if (!keyText || !/^[a-f0-9]{64}$/i.test(keyText)) {
+    const keyText = readCredentialKey(ctx.paths.youtubeKey);
+    if (!keyText) {
       storeFailures(ctx)("key", "[youtube] the key for the saved YouTube sign-in is missing or unreadable: it reads as disconnected");
       return {};
     }
@@ -234,26 +133,15 @@ function readStore(ctx: Ctx): StoredYouTubeAuth {
 function writeStore(ctx: Ctx, store: StoredYouTubeAuth): void {
   const empty = !store.customClientId && !store.customClientSecret && !store.tokens;
   if (empty) {
-    rmSync(ctx.paths.youtubeAuth, { force: true });
-    restrictedOnWindows.delete(ctx.paths.youtubeAuth);
+    removePrivateFiles(ctx.paths.youtubeAuth);
     return;
   }
-  writePrivateFile(ctx.paths.youtubeAuth, encryptPayload(ctx.paths.youtubeKey, store));
+  writeCredentials(ctx.paths.youtubeAuth, ctx.paths.youtubeKey, store);
 }
 
 // ---------------------------------------------------------------------------
 // OAuth helpers & client resolution
 // ---------------------------------------------------------------------------
-
-export function base64Url(buf: Buffer): string {
-  return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-export function createPkcePair(): { codeVerifier: string; codeChallenge: string } {
-  const codeVerifier = base64Url(randomBytes(32));
-  const codeChallenge = base64Url(createHash("sha256").update(codeVerifier).digest());
-  return { codeVerifier, codeChallenge };
-}
 
 function maskClientId(id: string): string {
   const clean = id.trim();
@@ -321,52 +209,11 @@ function closePendingSession(state: ContextState, opts: { forceSockets?: boolean
   return pending.server;
 }
 
-export function finishCallbackResponse(res: ServerResponse, statusCode: number, html: string, server?: Server): void {
-  res.writeHead(statusCode, {
-    "Content-Type": "text/html; charset=utf-8",
-    "Cache-Control": "no-store",
-    Connection: "close",
-  });
-  res.end(html, () => {
-    try { server?.closeAllConnections?.(); } catch { /* ignore */ }
-  });
-}
-
 /** What went wrong, for the log: a code or a kind, never a message, which could carry the request's address and its sign-in code. */
 function failureCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   if (typeof code === "string") return clip(code, 40);
   return error instanceof Error ? error.name : "unknown";
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-export function callbackHtml(title: string, body: string, ok: boolean): string {
-  const dot = ok ? "#7ed4b3" : "#ffa09c";
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${escapeHtml(title)} — Scarlet</title>
-<style>
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #101010; color: #f1f1f1; font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif; }
-  .card { max-width: 420px; padding: 24px 28px; border-radius: 12px; background: #181818; border: 1px solid #333; }
-  .row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-  .dot { width: 9px; height: 9px; border-radius: 999px; background: ${dot}; flex: none; }
-  h1 { margin: 0; font-size: 16px; font-weight: 600; }
-  p { margin: 0; color: #b2b2b2; font-size: 13px; }
-</style>
-</head>
-<body>
-  <div class="card">
-    <div class="row"><span class="dot"></span><h1>${escapeHtml(title)}</h1></div>
-    <p>${escapeHtml(body)}</p>
-  </div>
-</body>
-</html>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -450,8 +297,7 @@ export async function startYouTubeConnect(ctx: Ctx): Promise<{ authUrl: string; 
   closePendingSession(state);
   state.lastError = undefined;
 
-  const { codeVerifier, codeChallenge } = createPkcePair();
-  const oauthState = randomBytes(24).toString("hex");
+  const { codeVerifier, codeChallenge, state: oauthState } = createOAuthChallenge();
   const server = createServer();
 
   await new Promise<void>((resolve, reject) => {
@@ -546,10 +392,7 @@ async function handleOAuthCallback(
     return;
   }
 
-  const returnedState = url.searchParams.get("state") ?? "";
-  const expectedBuf = Buffer.from(session.state);
-  const actualBuf = Buffer.from(returnedState);
-  if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) {
+  if (!matchesOAuthState(url, session.state)) {
     res.writeHead(400, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
     res.end(callbackHtml("Sign-in didn’t match", "This browser tab didn’t match the active sign-in request. Return to Scarlet and try again.", false));
     ctx.log("[youtube] oauth callback rejected: state mismatch");

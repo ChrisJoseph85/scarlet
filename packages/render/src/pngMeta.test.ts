@@ -10,7 +10,7 @@ import {
 } from "./pngMeta.js";
 
 /** Minimal valid 1×1 RGBA PNG for pure unit tests without ffmpeg. */
-function tinyPng(): Buffer {
+function tinyPng(text?: string): Buffer {
   const crcTable = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
     let c = n;
@@ -38,6 +38,7 @@ function tinyPng(): Buffer {
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", ihdr),
     chunk("IDAT", idat),
+    ...(text ? [chunk("tEXt", Buffer.from(text))] : []),
     chunk("IEND", Buffer.alloc(0)),
   ]);
 }
@@ -46,6 +47,7 @@ describe("pngMeta", () => {
   it("embeds and reads tEXt metadata idempotently while preserving PNG dimensions", () => {
     const base = tinyPng();
     const withMeta = embedPngText(base, "scarlet:test", "hello world");
+    expect(withMeta).toEqual(tinyPng("scarlet:test\0hello world"));
     expect(withMeta.readUInt32BE(16)).toBe(1);
     expect(withMeta.readUInt32BE(20)).toBe(1);
     expect(readPngText(withMeta, "scarlet:test")).toBe("hello world");
@@ -53,7 +55,7 @@ describe("pngMeta", () => {
 
     const replaced = embedPngText(withMeta, "scarlet:test", "updated");
     expect(readPngText(replaced, "scarlet:test")).toBe("updated");
-    expect(replaced.length).toBeLessThan(withMeta.length + 10);
+    expect(replaced).toEqual(tinyPng("scarlet:test\0updated"));
   });
 
   it("round-trips capture and media metadata and ignores non-PNG input", () => {

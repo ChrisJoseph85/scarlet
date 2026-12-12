@@ -19,12 +19,12 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseColor } from "@scarlet/timeline";
-import type { CaptionClip, CaptionStyle, CaptionWord, ProjectSettings, Timeline, TimeRange } from "@scarlet/timeline";
+import type { CaptionClip, CaptionStyle, CaptionWord, ProjectSettings, TimeRange } from "@scarlet/timeline";
 import { Browser, ChromeNotFound, evaluate, findChrome, openPage, within, type CdpPage } from "./chromeCdp.js";
 import { AbortError } from "./exec.js";
 import { resolveWebFontFile, type FontOptions } from "./fonts.js";
-import { mergeCaptionStyle } from "./graphCaptions.js";
-import { FRAME_SLACK, clipPlacement, holdsFrame, type Placement } from "./graphTransform.js";
+import { captionCues, captionPixels, NEEDS_WIDE_FONT, type CaptionRange } from "./captionCues.js";
+import { FRAME_SLACK, type Placement } from "./graphTransform.js";
 
 /** Controls how Scarlet renders caption tracks: Chrome by default when available, falling back to drawtext. */
 export type CaptionRendererMode = "auto" | "chrome" | "drawtext";
@@ -813,14 +813,10 @@ export interface ChromeCaptionsResult {
   concatTracks: CaptionConcatTrack[];
 }
 
-export interface ChromeCaptionOptions {
-  timeline: Timeline;
-  range: TimeRange;
+export interface ChromeCaptionOptions extends CaptionRange {
   settings: ProjectSettings;
   width: number;
   height: number;
-  fps: number;
-  sampleRate: number;
   tmp: string;
   fontOpts: FontOptions;
   chromePath: string;
@@ -895,62 +891,37 @@ function fontDataUrl(file: string): string | undefined {
 
 /** Collect visible caption clips in `range`, validating colors and planning their visual states. */
 export function collectVisibleCaptions(opts: Pick<ChromeCaptionOptions, "timeline" | "range" | "width" | "height" | "fps" | "sampleRate" | "fontOpts" | "singleFrame">): VisibleCaption[] {
-  const { timeline, range, fps, sampleRate: SR, fontOpts, singleFrame } = opts;
+  const { range, fps, fontOpts, singleFrame } = opts;
   const out: VisibleCaption[] = [];
-  let trackIndex = 0;
-  for (const track of timeline.tracks) {
-    if (track.kind !== "caption" || track.hidden) continue;
-    const currentTrack = trackIndex++;
-    for (const clip of track.clips) {
-      if (clip.kind !== "caption" || clip.enabled === false) continue;
-      const placement = clipPlacement(clip, range, 0.5 / SR);
-      if (!placement || !holdsFrame(placement, fps)) continue;
-      const style = mergeCaptionStyle(timeline.captionStyle, track.captionStyle, clip.style);
-      const color = cssColor(style.color);
-      const bg = style.backgroundColor ? cssColor(style.backgroundColor) : undefined;
-      const outline = style.outlineColor ? cssColor(style.outlineColor) : undefined;
-      const highlight = style.highlightColor ? cssColor(style.highlightColor) : undefined;
-      const states = planCaptionCueStates(clip, style, placement, range, fps, !!singleFrame);
-      const tokens = alignCaptionWords(clip.text, style.highlightColor ? clip.words : undefined);
-      const customFont = resolveWebFontFile(style.fontFamily, fontOpts, style.fontWeight);
-      out.push({
-        trackIndex: currentTrack,
-        clip,
-        placement,
-        style,
-        states,
-        tokens,
-        fontUrl: customFont ? fontDataUrl(customFont) : undefined,
-        fontFormat: customFont ? fontFormatHint(customFont) : undefined,
-        color,
-        bg,
-        outline,
-        highlight,
-      });
-    }
+  for (const { trackIndex, clip, placement, style } of captionCues(opts)) {
+    const color = cssColor(style.color);
+    const bg = style.backgroundColor ? cssColor(style.backgroundColor) : undefined;
+    const outline = style.outlineColor ? cssColor(style.outlineColor) : undefined;
+    const highlight = style.highlightColor ? cssColor(style.highlightColor) : undefined;
+    const states = planCaptionCueStates(clip, style, placement, range, fps, !!singleFrame);
+    const tokens = alignCaptionWords(clip.text, style.highlightColor ? clip.words : undefined);
+    const customFont = resolveWebFontFile(style.fontFamily, fontOpts, style.fontWeight);
+    out.push({
+      trackIndex,
+      clip,
+      placement,
+      style,
+      states,
+      tokens,
+      fontUrl: customFont ? fontDataUrl(customFont) : undefined,
+      fontFormat: customFont ? fontFormatHint(customFont) : undefined,
+      color,
+      bg,
+      outline,
+      highlight,
+    });
   }
   return out;
 }
 
-/** Whether `timeline` has any visible caption clip overlapping `range`. */
-export function hasVisibleCaptions(timeline: Timeline, range: TimeRange, fps: number, sampleRate: number): boolean {
-  for (const track of timeline.tracks) {
-    if (track.kind !== "caption" || track.hidden) continue;
-    for (const clip of track.clips) {
-      if (clip.kind !== "caption" || clip.enabled === false) continue;
-      const p = clipPlacement(clip, range, 0.5 / sampleRate);
-      if (p && holdsFrame(p, fps)) return true;
-    }
-  }
-  return false;
-}
-
 function buildRenderSpec(item: VisibleCaption, state: CaptionVisualState, W: number, H: number, settings: ProjectSettings, maskOnly: boolean) {
   const { style } = item;
-  const fontSizePx = Math.max(1, Math.round(style.fontSize * H));
-  const outlinePx = style.outlineWidth > 0
-    ? Math.max(1, Math.round(style.outlineWidth < 1 ? style.outlineWidth * fontSizePx : (style.outlineWidth * H) / settings.height))
-    : 0;
+  const { fontSizePx, outlinePx } = captionPixels(style, H, settings.height);
   const glass = (style.backdropBlur ?? 0) > 0;
   const hasBox = Boolean(item.bg || glass);
   const bgCss = item.bg?.css ?? "rgba(15, 23, 42, 0.48)";
@@ -982,7 +953,7 @@ function buildRenderSpec(item: VisibleCaption, state: CaptionVisualState, W: num
     align: style.align,
     maxWidth: style.maxWidth,
     uppercase: style.uppercase,
-    breakLongWords: /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]|\S{16,}/u.test(item.clip.text),
+    breakLongWords: NEEDS_WIDE_FONT.test(item.clip.text) || /\S{16,}/u.test(item.clip.text),
     highlightCss: item.highlight?.css ?? null,
     highlightGlowCss: item.highlight?.glowCss ?? null,
     highlightPillTextCss: item.highlight?.isLight ? "#0B0F19" : "#FFFFFF",

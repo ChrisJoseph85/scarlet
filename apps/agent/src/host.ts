@@ -10,8 +10,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { aborted } from "node:util";
 import WebSocket from "ws";
-import type { AgentAvailability, AgentId, AgentUsage, CompleteTaskRequest, CreateTaskRequest, SubscriptionQuota, Task } from "@scarlet/shared";
-import { harnessOf, isExtraProvider, isSideCheck, ScarletApiError, ScarletClient, TaskState } from "@scarlet/shared";
+import type { AgentAvailability, AgentId, AgentUsage, CreateTaskRequest, SubscriptionQuota, Task } from "@scarlet/shared";
+import { harnessOf, isExtraProvider, isSideCheck, ScarletApiError, ScarletClient } from "@scarlet/shared";
 import { privateDirectory } from "./private-files.js";
 import type { AgentConfig } from "./config.js";
 import { CLI_AGENTS, cliBinary, detect as detectAgents, findOnPath, runnerEnv } from "./detect.js";
@@ -27,7 +27,8 @@ import { errMsg, mcpEnv, nodeExecutable, resolveMcpCliPath } from "./runners/spa
 import { DEFAULT_STALL_MS, isAuthError, plainAuthError, type McpSpec, type RunAgentFn, type RunAgentResult, type RunnerEvent, type Workspace } from "./runners/types.js";
 import { promptTimeLimit, stalledReason, timedOutReason } from "./runLimits.js";
 import { claudeConfigDir, pruneTaskDirs, removeClaudeSessions, removeControlFiles, removeTokenFiles } from "./taskDirs.js";
-import { createEventForwarder, createLiveUsageReporter } from "./taskReports.js";
+import { TaskCompletions, type Completion } from "./taskCompletions.js";
+import { createEventForwarder, createLiveUsageReporter, retryReport } from "./taskReports.js";
 import { clip, humanDuration, throttledLog } from "./logText.js";
 import { withWorkspaceTools } from "./workspaceTools.js";
 
@@ -101,32 +102,6 @@ interface Prepared {
   mcp: McpSpec;
 }
 
-/** How a run ended, as the host completes it. `stopped`: the host stopped the run before it finished. The editor can resume it from what it saved. */
-interface Completion {
-  state: "done" | "failed" | "cancelled";
-  summary?: string;
-  error?: string;
-  stopped: boolean;
-  sessionId?: string;
-}
-
-interface PendingCompletion {
-  taskId: string;
-  body: CompleteTaskRequest;
-  identity: string;
-  started: number;
-}
-
-/**
- * Whether the engine has a run's completion, and whether it handed the attempt's CLI session to the attempt that
- * resumes it, as a pause of the project's editing does, or keeps it warm briefly for a follow-up request.
- */
-interface Delivery {
-  landed: boolean;
-  carriesOn: boolean;
-  warmUntil?: string;
-}
-
 export class AgentHost {
   private readonly client: ScarletClient;
   private config: AgentConfig;
@@ -136,11 +111,7 @@ export class AgentHost {
   private running = new Map<string, RunningTask>(); // taskId -> run
   /** Delayed CLI session cleanup timers for warm follow-up workspaces, keyed by cwd. */
   private warmCleanups = new Map<string, NodeJS.Timeout>();
-  /** Completions that failed transiently and are retried with backoff until the engine accepts them. */
-  private undelivered: PendingCompletion[] = [];
-  private undeliveredTimer: NodeJS.Timeout | null = null;
-  private undeliveredFlushing = false;
-  private undeliveredBackoffMs = 1_000;
+  private readonly completions: TaskCompletions;
   private beating = false;
   private beatAgain = false;
   /** Running task count per runtime; each may run up to maxParallel at once. */
@@ -169,6 +140,7 @@ export class AgentHost {
     this.client = opts.client;
     this.config = opts.config;
     this.log = opts.log ?? ((m) => console.error(`[scarlet-agent] ${m}`));
+    this.completions = new TaskCompletions(this.client, this.log, () => this.stopped);
     this.throttled = throttledLog((line) => this.log(line));
   }
 
@@ -218,7 +190,7 @@ export class AgentHost {
     this.wake();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.wsTimer) clearTimeout(this.wsTimer);
-    if (this.undeliveredTimer) { clearTimeout(this.undeliveredTimer); this.undeliveredTimer = null; }
+    this.completions.cancelRetry();
     for (const timer of this.warmCleanups.values()) clearTimeout(timer);
     this.warmCleanups.clear();
     this.ws?.close();
@@ -349,13 +321,12 @@ export class AgentHost {
       // from before that reply is asked about each run.
       if (reply?.cancelled) for (const id of reply.cancelled) this.running.get(id)?.controller.abort("server-cancelled");
       else await this.checkCancellations();
-      if (this.undelivered.length > 0) void this.flushUndelivered();
     } catch (err) {
       this.log(`heartbeat failed: ${errMsg(err)}`);
       // Host may have been forgotten by a restarted server: re-register.
       if (isStatus(err, 404)) await this.register().catch((e) => this.log(`re-register failed: ${errMsg(e)}`));
-      if (this.undelivered.length > 0) void this.flushUndelivered();
     } finally {
+      void this.flushUndelivered();
       this.beating = false;
       if (this.beatAgain && !this.stopped) {
         this.beatAgain = false;
@@ -755,15 +726,9 @@ export class AgentHost {
     const complete = async (state: Completion["state"], summary?: string, error?: string, stopped = false, sessionId?: string) => {
       // A newer claim of this task may be using the folder.
       if (signal.reason === "superseded") return;
-      let delivery: Delivery;
-      if (signal.reason === "server-cancelled") {
-        // A task the engine cancelled itself is owed no completion. It says on the task whether the session carries on.
-        // A task that can't be read keeps its session: the prune takes it later.
-        delivery = { landed: true, carriesOn: await this.client.task(task.id, "none").then(({ task: now }) => sessionCarriesOn(now), () => true) };
-      } else {
-        delivery = await this.postCompletion(task, signal, { state, summary, error, stopped, sessionId }, identity, started);
-      }
-      const { landed, carriesOn, warmUntil } = delivery;
+      const { landed, carriesOn, warmUntil } = await this.completions.deliver(
+        task, signal, { state, summary, error, stopped, sessionId }, identity, started,
+      );
       if (cwd) {
         const interrupted = (state === "cancelled" && this.stopped) || stopped || carriesOn;
         await this.cleanupTaskWorkspace(task, cwd, signal, landed, interrupted, warmUntil);
@@ -887,7 +852,7 @@ export class AgentHost {
     if (question) {
       // The CLI can stop before MCP posts, or lose the reply after the engine commits.
       let deliveryError: unknown;
-      const delivered = await retryBackoff(3, signal, {
+      const delivered = await retryReport(3, signal, {
         run: async () => {
           const { waiting } = await this.client.postTaskQuestion(task.id, task.startedAt, question, signal, { sessionId: sessionId ?? null });
           this.log(`[host] question ${identity} outcome=${waiting ? "waiting" : "not_waiting"}`);
@@ -921,100 +886,9 @@ export class AgentHost {
     return complete("failed", summary, error, !!result.timedOut, sessionId);
   }
 
-  private scheduleUndeliveredFlush(): void {
-    if (this.stopped || this.undelivered.length === 0 || this.undeliveredTimer) return;
-    const waitMs = this.undeliveredBackoffMs;
-    this.undeliveredTimer = setTimeout(() => {
-      this.undeliveredTimer = null;
-      void this.flushUndelivered();
-    }, waitMs);
-    this.undeliveredTimer.unref();
-  }
-
   /** Retry completions that missed the engine during a transient disconnect or restart. */
-  async flushUndelivered(): Promise<void> {
-    if (this.stopped || this.undeliveredFlushing || this.undelivered.length === 0) return;
-    this.undeliveredFlushing = true;
-    try {
-      const pending = this.undelivered.splice(0, this.undelivered.length);
-      const retry: PendingCompletion[] = [];
-      let anyOk = false;
-      for (const item of pending) {
-        if (this.stopped) {
-          retry.push(item);
-          continue;
-        }
-        try {
-          const saved = (await this.client.completeTask(item.taskId, item.body))?.task;
-          anyOk = true;
-          const parsed = TaskState.safeParse(saved?.state);
-          const savedState = parsed.success ? parsed.data : undefined;
-          this.log(`[host] completion ${item.identity} requested=${item.body.state} state=${savedState ?? "unknown"} outcome=${savedState === item.body.state ? "accepted" : "changed"} elapsedMs=${Math.round(performance.now() - item.started)} changes=${saved?.changeIds?.length ?? 0}`);
-        } catch (err) {
-          this.log(`complete retry failed for task ${item.taskId}: ${errMsg(err)}`);
-          if (isRetryableCompletionError(err)) retry.push(item);
-        }
-      }
-      if (retry.length > 0) this.undelivered.unshift(...retry);
-      if (anyOk || this.undelivered.length === 0) {
-        this.undeliveredBackoffMs = 1_000;
-      } else {
-        this.undeliveredBackoffMs = Math.min(15_000, this.undeliveredBackoffMs * 2);
-      }
-    } finally {
-      this.undeliveredFlushing = false;
-      if (this.undelivered.length > 0 && !this.stopped) this.scheduleUndeliveredFlush();
-    }
-  }
-
-  /**
-   * Post a run's completion and log how the engine took it. A post the engine misses is tried again. Forgotten here,
-   * the task stays running there until the engine calls it interrupted and runs the finished request a second time. A
-   * copy does no harm: the engine ignores the completion of an attempt it has already ended.
-   */
-  private async postCompletion(task: Task, signal: AbortSignal, { state, summary, error, stopped, sessionId }: Completion, identity: string, started: number): Promise<Delivery> {
-    const body: CompleteTaskRequest = {
-      state,
-      ifStartedAt: task.startedAt,
-      summary,
-      error,
-      interrupted: (state === "cancelled" && this.stopped) || stopped ? true : undefined,
-      ...(sessionId ? { sessionId } : {}),
-    };
-    let landed = false;
-    let carriesOn = false;
-    let warmUntil: string | undefined;
-    let savedState: TaskState | undefined;
-    let superseded = false;
-    let changes = 0;
-    let lastError: unknown;
-    // One try while the host stops or once the engine cancels/supersedes the task.
-    await retryBackoff(3, signal, {
-      stopOnAbortAfterFirst: true,
-      run: async () => {
-        const saved = (await this.client.completeTask(task.id, body))?.task;
-        carriesOn = sessionCarriesOn(saved);
-        warmUntil = sessionWarmUntil(saved);
-        const parsed = TaskState.safeParse(saved?.state);
-        if (parsed.success) savedState = parsed.data;
-        superseded = !!task.startedAt && !!saved?.startedAt && saved.startedAt !== task.startedAt;
-        changes = saved?.changeIds?.length ?? 0;
-        landed = true;
-      },
-      onError: (err) => {
-        lastError = err;
-        this.log(`complete failed for task ${task.id}: ${errMsg(err)}`);
-      },
-    });
-    if (!landed && !this.stopped && isRetryableCompletionError(lastError)) {
-      this.undelivered.push({ taskId: task.id, body, identity, started });
-      this.scheduleUndeliveredFlush();
-    }
-    const outcome = !landed ? "undelivered" : superseded ? "superseded" : !savedState ? "unconfirmed" : savedState === state ? "accepted" : "changed";
-    // The engine receives the full error. Only its category belongs in the local log.
-    const reason = state !== "failed" ? "" : stopped ? " reason=timeout" : isAuthError(error) ? " reason=authentication" : "";
-    this.log(`[host] completion ${identity} requested=${state} state=${savedState ?? "unknown"} outcome=${outcome} elapsedMs=${Math.round(performance.now() - started)} changes=${changes}${reason}`);
-    return { landed, carriesOn, warmUntil };
+  flushUndelivered(): Promise<void> {
+    return this.completions.flush();
   }
 
   /** Keep the session milestones and event counts without copying runner text into the host log. */
@@ -1135,42 +1009,6 @@ export function claimableAgents(agents: AgentAvailability[]): AgentAvailability[
     : a.loggedIn !== false && (CLI_AGENTS as string[]).includes(a.id)));
 }
 
-/** Whether the engine says this attempt's CLI session carries on in a later attempt. Read with care, as an older engine leaves it out. */
-function sessionCarriesOn(task: unknown): boolean {
-  return (task as { sessionCarriesOn?: unknown } | undefined)?.sessionCarriesOn === true;
-}
-
-/** ISO deadline while a completed task's CLI session stays warm for a follow-up request. */
-function sessionWarmUntil(task: unknown): string | undefined {
-  const value = (task as { sessionWarmUntil?: unknown } | undefined)?.sessionWarmUntil;
-  return typeof value === "string" && value.trim() ? value : undefined;
-}
-
-/** Run `run` up to `attempts` times with 250ms linear backoff, respecting `signal`. Returns true on success. */
-async function retryBackoff(
-  attempts: number,
-  signal: AbortSignal,
-  opts: { run: () => Promise<void>; onError?: (err: unknown) => void; stopOnAbortAfterFirst?: boolean },
-): Promise<boolean> {
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    if (signal.aborted && (!opts.stopOnAbortAfterFirst || attempt > 0)) return false;
-    try {
-      await opts.run();
-      return true;
-    } catch (err) {
-      if (signal.aborted && !opts.stopOnAbortAfterFirst) return false;
-      opts.onError?.(err);
-      if (attempt < attempts - 1) await delay(250 * (attempt + 1), undefined, { signal }).catch(() => undefined);
-    }
-  }
-  return false;
-}
-
 function isStatus(err: unknown, status: number): boolean {
   return typeof err === "object" && err !== null && (err as { status?: number }).status === status;
-}
-
-function isRetryableCompletionError(err: unknown): boolean {
-  if (!(err instanceof ScarletApiError)) return true;
-  return err.status === 408 || err.status === 429 || err.status === 500 || err.status === 502 || err.status === 503 || err.status === 504;
 }

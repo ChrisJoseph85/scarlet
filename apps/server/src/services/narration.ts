@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
 import { open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod/v3";
@@ -9,10 +8,10 @@ import { now } from "../db.js";
 import { badRequest, conflict, forbidden, HttpError } from "../errors.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
 import { isCompleteUncompressedWav } from "../util.js";
+import { readCredentials, removePrivateFiles, writeCredentials } from "./credentialFiles.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
 import { safeFileName } from "./fileName.js";
 import { ingestMedia, writeHashedFile } from "./ingest.js";
-import { decryptPayload, encryptPayload, readPrivateFile, writePrivateFile } from "./youtubeAuth.js";
 
 export const NarrationPreferences = z.object({
   revision: z.string().uuid(), voiceId: NarrationId.optional(), modelId: NarrationId.optional(), allowExternal: z.boolean(),
@@ -27,17 +26,14 @@ const changed = () => conflict("narration_changed", "Your ElevenLabs connection 
 
 function read(ctx: Ctx) {
   try {
-    const raw = readPrivateFile(authPath(ctx));
-    const key = raw && readPrivateFile(keyPath(ctx))?.trim();
-    if (!raw || !key) return;
-    const payload = JSON.parse(raw);
-    if (payload.v !== 2 || Buffer.from(payload.tag, "base64").length !== 16) return;
-    return Account.parse(decryptPayload(key, payload));
+    // Keep accepting the same keys as the original narration reader, which used Node's hex decoder directly.
+    const account = readCredentials(authPath(ctx), keyPath(ctx), "node-hex");
+    if (account !== undefined) return Account.parse(account);
   } catch { /* An unreadable or damaged credential never grants access. */ }
 }
 
 function save(ctx: Ctx, account: Account) {
-  try { writePrivateFile(authPath(ctx), encryptPayload(keyPath(ctx), account)); }
+  try { writeCredentials(authPath(ctx), keyPath(ctx), account); }
   catch { throw storageError(); }
   return publicStatus(account);
 }
@@ -73,7 +69,7 @@ export function changeNarration(ctx: Ctx, revision: string, preferences?: z.infe
   const account = narrationAccount(ctx);
   if (account.revision !== revision) throw changed();
   if (preferences) return save(ctx, { apiKey: account.apiKey, ...preferences, revision: randomUUID() });
-  try { rmSync(authPath(ctx), { force: true }); rmSync(keyPath(ctx), { force: true }); }
+  try { removePrivateFiles(authPath(ctx), keyPath(ctx)); }
   catch { throw storageError(); }
   return publicStatus();
 }

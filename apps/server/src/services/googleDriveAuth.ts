@@ -1,14 +1,11 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
-import { rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { isAbsolute, join } from "node:path";
 import type { ConnectorStatus } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest, HttpError } from "../errors.js";
-import {
-  callbackHtml, createPkcePair, decryptPayload, encryptPayload, finishCallbackResponse, readPrivateFile, writePrivateFile,
-} from "./youtubeAuth.js";
+import { readCredentials, readPrivateFile, removePrivateFiles, writeCredentials } from "./credentialFiles.js";
+import { callbackHtml, createOAuthChallenge, finishCallbackResponse, matchesOAuthState } from "./desktopOAuth.js";
 import { DEFAULT_YOUTUBE_CLIENT_ID, DEFAULT_YOUTUBE_CLIENT_SECRET } from "./youtubeClient.js";
 
 const SCOPE = "https://www.googleapis.com/auth/drive.file";
@@ -85,13 +82,7 @@ const keyFile = (ctx: Ctx) => join(ctx.paths.root, "google-drive-auth.key");
 
 function readStored(ctx: Ctx): Credentials | undefined {
   try {
-    const raw = readPrivateFile(authFile(ctx));
-    if (!raw) return;
-    const key = readPrivateFile(keyFile(ctx))?.trim();
-    if (!key || !/^[a-f0-9]{64}$/i.test(key)) return;
-    const envelope = JSON.parse(raw);
-    if (envelope?.v !== 2 || Buffer.from(envelope.tag, "base64").length !== 16) return;
-    const saved = decryptPayload(key, envelope) as Credentials;
+    const saved = readCredentials(authFile(ctx), keyFile(ctx)) as Credentials | undefined;
     if (saved?.accessToken && saved.refreshToken && saved.clientId === client(ctx)?.client_id) return saved;
   } catch { /* Missing or unreadable private credentials grant no access. */ }
 }
@@ -105,7 +96,7 @@ function read(ctx: Ctx) {
 
 function save(ctx: Ctx, value: Credentials) {
   try {
-    writePrivateFile(authFile(ctx), encryptPayload(keyFile(ctx), value));
+    writeCredentials(authFile(ctx), keyFile(ctx), value);
   } catch {
     throw new HttpError(500, "drive_storage", "Couldn’t save your Google Drive sign-in on this computer.");
   }
@@ -163,8 +154,7 @@ export function disconnectGoogleDrive(ctx: Ctx) {
 function forgetCredentials(ctx: Ctx) {
   // Google revokes a project's entire grant, including YouTube. Forget only this computer's Drive sign-in.
   try {
-    rmSync(authFile(ctx), { force: true });
-    rmSync(keyFile(ctx), { force: true });
+    removePrivateFiles(authFile(ctx), keyFile(ctx));
   } catch {
     throw new HttpError(500, "drive_storage", "Couldn’t remove your Google Drive sign-in on this computer.");
   }
@@ -240,8 +230,7 @@ export async function startGoogleDriveAuth(ctx: Ctx, fileId?: string): Promise<{
     throw new HttpError(500, "drive_loopback", "Couldn’t open Google sign-in on this computer.");
   }
   const redirect = `http://127.0.0.1:${addr.port}${CALLBACK}`;
-  const csrf = randomBytes(24).toString("hex");
-  const { codeVerifier, codeChallenge } = createPkcePair();
+  const { codeVerifier, codeChallenge, state: csrf } = createOAuthChallenge();
   const auth = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   auth.search = new URLSearchParams({
     client_id: config.client_id, redirect_uri: redirect, response_type: "code", scope: SCOPE, state: csrf,
@@ -257,8 +246,7 @@ export async function startGoogleDriveAuth(ctx: Ctx, fileId?: string): Promise<{
       res.writeHead(404, { Connection: "close" }).end();
       return;
     }
-    const returned = Buffer.from(url.searchParams.get("state") ?? "");
-    if (claimed || returned.length !== csrf.length || !timingSafeEqual(returned, Buffer.from(csrf))) {
+    if (claimed || !matchesOAuthState(url, csrf)) {
       finishCallbackResponse(res, 400, callbackHtml("Sign-in didn’t match", "Return to Scarlet and try again.", false));
       return;
     }

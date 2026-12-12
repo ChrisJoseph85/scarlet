@@ -7,9 +7,9 @@ import path from "node:path";
 import { mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
 import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, resolveLutFile } from "./effects.js";
-import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
+import { captionCues } from "./captionCues.js";
+import { captionRendererKind } from "./chromeCaptions.js";
 import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
-import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
 import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey, sourceSampleOverride, usesRampAudio } from "./masterSound.js";
 import { toneMapRevision } from "./hdr.js";
 import { renderSourceHash } from "./graphicKey.js";
@@ -386,16 +386,9 @@ export interface CaptionFace {
 /** The faces the visible captions in `range` ask for, each once. */
 export function captionFaces(timeline: Timeline, range: TimeRange, settings: Project["settings"]): CaptionFace[] {
   const faces = new Map<string, CaptionFace>();
-  for (const track of timeline.tracks) {
-    if (track.kind !== "caption" || track.hidden) continue;
-    for (const clip of track.clips) {
-      if (clip.kind !== "caption" || clip.enabled === false) continue;
-      const p = clipPlacement(clip, range, 0.5 / settings.sampleRate);
-      if (!p || !holdsFrame(p, settings.fps)) continue;
-      const style = mergeCaptionStyle(timeline.captionStyle, track.captionStyle, clip.style);
-      const face = { fontFamily: style.fontFamily, fontWeight: style.fontWeight, wide: NEEDS_WIDE_FONT.test(style.uppercase ? clip.text.toUpperCase() : clip.text) };
-      faces.set(JSON.stringify(face), face);
-    }
+  for (const { style, wide } of captionCues({ timeline, range, fps: settings.fps, sampleRate: settings.sampleRate })) {
+    const face = { fontFamily: style.fontFamily, fontWeight: style.fontWeight, wide };
+    faces.set(JSON.stringify(face), face);
   }
   return [...faces.values()];
 }
@@ -416,9 +409,8 @@ export function captionFontStamps(faces: readonly CaptionFace[], renderer: "chro
 export function segmentInfo(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, format: SegmentKeyOptions,
   mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[], fonts = captionFonts()): SegmentInfo {
   const luts = lutFileStamps(timeline, mediaRoot, lutRoots);
-  const captions = hasVisibleCaptions(timeline, range, project.settings.fps, project.settings.sampleRate);
   const renderer = format.captionRenderer ?? captionRendererKind();
-  const faces = captions ? captionFaces(timeline, range, project.settings) : [];
+  const faces = captionFaces(timeline, range, project.settings);
   const place = (captionRenderer: "chrome" | "drawtext") => {
     let key = plannedSegmentKey(project, timeline, range, { ...format, captionRenderer }, media, transitions);
     if (luts.length) key = sha256(stableStringify([key, luts]));
@@ -427,5 +419,5 @@ export function segmentInfo(project: Project, timeline: Timeline, range: TimeRan
     if (fontFiles.length) key = sha256(stableStringify([key, fontFiles]));
     return { key, file: path.join(cacheDir, `${key}.mp4`) };
   };
-  return { range, ...place(renderer), cached: false, ...(captions && renderer === "chrome" && { drawtext: place("drawtext") }) };
+  return { range, ...place(renderer), cached: false, ...(faces.length > 0 && renderer === "chrome" && { drawtext: place("drawtext") }) };
 }

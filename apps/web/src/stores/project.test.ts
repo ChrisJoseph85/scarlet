@@ -140,6 +140,99 @@ it.each(["an undo", "a rejected edit"] as const)("shows the timeline %s came bac
   expect(read).not.toHaveBeenCalled();
 });
 
+it.each(["switch", "delete"] as const)("refreshes the selected mix in place after %s, reading only what changed", async action => {
+  const { db, project, current } = open();
+  const summary = db.summaries[PRJ]!;
+  const other = { ...summary, id: "other" };
+  useProjectStore.setState({ list: [other, summary] });
+  const next = { ...project, branch: "Fallback", updatedAt: "2026-12-05T10:30:00.000Z", settings: { ...project.settings, fps: 25 } };
+  const changed = { ...next, branch: "Final", head: "new-head", settings: { ...next.settings, fps: 24 } };
+  const save = (name: string) => action === "switch" ? initial.switchBranch(name) : initial.deleteBranch(name);
+  const respond = action === "switch" ? vi.spyOn(api, "switchBranch") : vi.spyOn(api, "deleteBranch");
+  respond.mockResolvedValueOnce({ project: next }).mockResolvedValueOnce({ project: changed });
+  const branches = vi.spyOn(api, "branches").mockResolvedValue({ branches: [] });
+  const renders = vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+  const workspace = vi.spyOn(api, "workspace").mockResolvedValue({
+    project: changed, timeline: { ...current.timeline!, version: changed.head },
+  });
+
+  await expect(save(action === "switch" ? "Fallback" : "main")).resolves.toBe(next);
+  expect(workspace).not.toHaveBeenCalled();
+  expect(renders).toHaveBeenCalledTimes(1);
+  expect(useProjectStore.getState().list[0]).toBe(other);
+  expect(useProjectStore.getState().list[1]).toMatchObject({ settings: next.settings, updatedAt: next.updatedAt });
+
+  await expect(save(action === "switch" ? "Final" : "Fallback")).resolves.toBe(changed);
+  expect(workspace).toHaveBeenCalledTimes(1);
+  expect(branches).toHaveBeenCalledTimes(2);
+  expect(renders).toHaveBeenCalledTimes(1);
+  expect(store().timeline?.version).toBe(changed.head);
+  expect(useProjectStore.getState().list[1]).toMatchObject({ head: changed.head, settings: changed.settings });
+});
+
+it.each(["switch", "delete"] as const)("compares with the mix before %s even if the client mutates the open project", async action => {
+  const { project, current } = open();
+  const branches = vi.spyOn(api, "branches").mockResolvedValue({ branches: [] });
+  const renders = vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+  const workspace = vi.spyOn(api, "workspace").mockImplementation(async () => ({
+    project, timeline: { ...current.timeline!, version: project.head! },
+  }));
+  // The native demo may update the same project object before it returns a copy.
+  if (action === "switch") {
+    vi.spyOn(api, "switchBranch").mockImplementation(async () => {
+      project.head = "other-cut";
+      return { project: { ...project } };
+    });
+    await initial.switchBranch("Other");
+    expect(workspace).toHaveBeenCalledTimes(1);
+    expect(store().timeline?.version).toBe("other-cut");
+    expect(renders).not.toHaveBeenCalled();
+  } else {
+    vi.spyOn(api, "deleteBranch").mockImplementation(async () => {
+      project.settings.fps = 25;
+      return { project: { ...project } };
+    });
+    await initial.deleteBranch("main");
+    expect(renders).toHaveBeenCalledTimes(1);
+    expect(workspace).not.toHaveBeenCalled();
+  }
+  expect(branches).toHaveBeenCalledTimes(1);
+});
+
+it.each(["cut", "edit"] as const)("returns a moved %s edge immediately and waits for the timeline when it removes the edit", async kind => {
+  const { db, project, current } = open();
+  const edit = { changeId: "edit", spot: 0, label: "Edit", range: { start: 1, end: 3 } };
+  const cut = { ...edit, at: 1, before: { version: "base", removed: edit.range } };
+  const adjust = (head: string, end: number) => kind === "cut"
+    ? initial.adjustCut("thread", head, cut, { start: 1, end })
+    : initial.adjustEdit("thread", head, edit, { start: 1, end });
+  const moved = { ...project, head: "moved" };
+  const removed = { ...project, head: "removed" };
+  const change = { ...db.changes.find(c => c.projectId === PRJ)!, toVersion: "proposal", appliedVersion: moved.head };
+  const save = kind === "cut" ? vi.spyOn(api, "adjustCut") : vi.spyOn(api, "adjustEdit");
+  save.mockResolvedValueOnce({ project: moved, change })
+    .mockResolvedValueOnce({ project: removed, change: { ...change, appliedVersion: undefined, toVersion: removed.head, rejects: true } });
+  let finish!: () => void;
+  const read = vi.spyOn(api, "workspace").mockImplementation(() => new Promise(resolve => {
+    const project = store().project;
+    finish = () => resolve({ project, timeline: { ...current.timeline!, version: project.head! } });
+  }));
+  await expect(adjust(project.head!, 2)).resolves.toEqual({ version: "moved", rejected: false });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(store().timeline).toBe(current.timeline);
+  finish();
+  await vi.waitFor(() => expect(store().timeline?.version).toBe("moved"));
+
+  const done = vi.fn();
+  const removal = adjust("moved", 1).then(done);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(done).not.toHaveBeenCalled();
+  finish();
+  await removal;
+  expect(done).toHaveBeenCalledExactlyOnceWith({ version: "removed", rejected: true });
+  expect(store().timeline?.version).toBe("removed");
+});
+
 it("reads the timeline again when a project update moved its head and the first read fails", async () => {
   vi.useFakeTimers();
   const { db, project } = open();
@@ -496,6 +589,25 @@ it("removes a finished head render the engine invalidated and keeps concurrent n
   initial.applyEvent({ type: "render.updated", projectId: PRJ, render: newer });
   await lookup;
   expect(useProjectStore.getState().current?.renders.map(r => r.id)).toEqual(["past", "new-render"]);
+});
+
+it("refreshes renders in place without undoing later completions or removals", async () => {
+  const { db, current, project } = open();
+  const movie = db.renders.find(r => r.kind === "full")!;
+  const pending = { ...movie, state: "running" as const };
+  const removed = { ...pending, id: "removed" };
+  const ongoing = { ...pending, id: "ongoing" };
+  const added = { ...movie, id: "added" };
+  const updated = { ...movie, id: ongoing.id };
+  const keys = { context: fullRenderContext(project), preview: movie.key, delivery: "delivery" };
+  useProjectStore.setState({ current: { ...current, renders: [pending, removed, ongoing] } });
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [added, pending, updated, removed], fullRenderKeys: keys });
+  const refresh = initial.refreshFullRenders();
+  initial.applyEvent({ type: "render.updated", projectId: PRJ, render: movie });
+  useProjectStore.setState({ current: { ...store(), renders: store().renders.filter(r => r !== removed) } });
+  await refresh;
+  expect(store().renders).toEqual([movie, updated, added]);
+  expect(store().renders[0]).toBe(movie);
 });
 
 it("keeps private choices on requests and out of the shared log", async () => {
@@ -1043,6 +1155,8 @@ it("picks the newest finished render of the working edit, and one without a date
   const keys = { context: fullRenderContext(project), preview: "k", delivery: "other" };
   const renders = [render("undated"), render("old", "2026-10-01T00:00:00.000Z"), render("new", "2026-10-02T00:00:00.000Z")];
   expect(selectHeadRender({ ...store(), fullRenderKeys: keys, renders })?.id).toBe("new");
+  const tied = { ...renders[2]!, id: "same-time" };
+  expect(selectHeadRender({ ...store(), fullRenderKeys: keys, renders: [...renders, tied] })).toBe(renders[2]);
   expect(selectHeadRender({ ...store(), fullRenderKeys: keys, renders: [renders[2]!, renders[0]!, renders[1]!] })?.id).toBe("new");
 });
 
@@ -1955,6 +2069,31 @@ it.each(["unchanged", "renamed", "relinked", "new track", "evicted", "new settin
     }
   },
 );
+
+it("invalidates the picture once for several source changes and keeps metadata-only previews", async () => {
+  const { current, project } = open();
+  const first = project.media[0]!;
+  const stamp = { size: 42, mtimeMs: 1, ctimeMs: 1 };
+  const media = [first, { ...first, id: "second", fingerprintStamp: stamp }, { ...first, id: "third" }];
+  const revisions = { [first.id]: 4, second: 2, third: 1 };
+  useProjectStore.setState({ current: { ...current, media, sourcePreviewRevisions: revisions, renderSettingsRevision: 3 } });
+  const incoming = [
+    { ...media[2]!, name: "Renamed" },
+    { ...first, audioTrack: 2 },
+    { ...media[1]!, fingerprintStamp: { ...stamp, ctimeMs: 2 } },
+    { ...first, id: "added" },
+  ];
+  vi.spyOn(api, "workspace").mockResolvedValue({ project: { ...project, media: incoming }, timeline: current.timeline });
+  vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [] });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
+  vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+
+  await initial.load(PRJ);
+  expect(store().media).toEqual(incoming);
+  expect(store().renderSettingsRevision).toBe(4);
+  expect(store().sourcePreviewRevisions).toEqual({ [first.id]: 5, second: 3, third: 1 });
+  expect(revisions).toEqual({ [first.id]: 4, second: 2, third: 1 });
+});
 
 it("doesn't apply a late movie check to the next project", async () => {
   const { db, current, project } = open();

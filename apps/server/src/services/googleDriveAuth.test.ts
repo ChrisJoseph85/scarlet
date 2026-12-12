@@ -7,7 +7,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import {
   cancelGoogleDriveAuth, disconnectGoogleDrive, googleDriveStatus, googleDriveToken, setGoogleDriveLinked, startGoogleDriveAuth,
 } from "./googleDriveAuth.js";
-import { encryptPayload, writePrivateFile } from "./youtubeAuth.js";
+import { writeCredentials } from "./credentialFiles.js";
 import { editorToken } from "../auth.js";
 
 const browser = globalThis.fetch;
@@ -268,10 +268,10 @@ it("distinguishes a disabled Drive API without surfacing Google's private error 
 
 it("never reuses a previous all-files token or its linked-computer grant", async () => {
   const { ctx } = app;
-  writePrivateFile(join(directory, "google-drive-auth.json"), encryptPayload(join(directory, "google-drive-auth.key"), {
+  writeCredentials(join(directory, "google-drive-auth.json"), join(directory, "google-drive-auth.key"), {
     account: "editor@example.org", permissionId: "editor", clientId: "drive-client", allowLinked: true,
     accessToken: "old", refreshToken: "old-refresh", expiresAt: Date.now() + 3_600_000,
-  }));
+  });
   expect(googleDriveStatus(ctx)).toMatchObject({ connected: false, needsReconnect: true, allowLinked: false });
   await expect(googleDriveToken(ctx)).rejects.toMatchObject({ status: 401 });
   await expect(googleDriveToken(ctx, true)).rejects.toMatchObject({ status: 401 });

@@ -1,16 +1,18 @@
 //! Video and hand-off folder exports: user-chosen destination tickets, atomic save
 //! transfers from the local engine, cross-instance lock/ledger recovery, and demo exports.
 
+mod download;
+
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::AppState;
+use download::{is_retryable_download_failure, ENGINE_DOWNLOAD_IDLE_TIMEOUT};
 
 const DEMO_SAMPLE_MP4: &[u8] = include_bytes!("../../../web/public/sample.mp4");
 
@@ -377,29 +379,6 @@ struct ExportTransfer {
     render: Option<String>,
 }
 
-const ENGINE_DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const ENGINE_DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-/// What a save says when the file stopped arriving part-way: the engine went quiet past the idle limit, or the
-/// connection broke. The window reads the file again on these words (`ENGINE_WENT` in exportJobs.ts), and they are
-/// what the editor reads if it never gets through.
-const EXPORT_STOPPED_ARRIVING: &str = "The export stopped arriving from the engine.";
-
-/// Parse `Content-Range: bytes <start>-<end>/<total>` or `bytes */<total>`.
-fn parse_content_range(header: &str) -> (Option<u64>, Option<u64>) {
-    let Some(rest) = header.trim().strip_prefix("bytes ") else { return (None, None); };
-    let (range_part, total_part) = match rest.split_once('/') {
-        Some((r, t)) => (r.trim(), t.trim()),
-        None => (rest.trim(), "*"),
-    };
-    let total = if total_part == "*" { None } else { total_part.parse::<u64>().ok() };
-    let start = if range_part == "*" {
-        None
-    } else {
-        range_part.split_once('-').and_then(|(s, _)| s.trim().parse::<u64>().ok())
-    };
-    (start, total)
-}
-
 /// Stable identifier for a download source across engine restarts (path without ephemeral auth query).
 fn source_resume_key(url: &str) -> String {
     url::Url::parse(url)
@@ -407,158 +386,11 @@ fn source_resume_key(url: &str) -> String {
         .unwrap_or_else(|_| url.split('?').next().unwrap_or(url).to_string())
 }
 
-fn is_retryable_download_failure(status: u16, err: &str) -> bool {
-    status == 0
-        || matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
-        || err == EXPORT_STOPPED_ARRIVING
-}
-
-/// Copy one file of the engine into `file`, resuming from `existing_bytes` via HTTP Range when possible.
-async fn download_engine_file_resumed(
-    source: url::Url,
-    idle: Duration,
-    file: &mut tokio::io::BufWriter<tokio::fs::File>,
-    mut existing_bytes: u64,
-    transfer: &mut ExportTransfer,
-) -> Result<(), String> {
-    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(ENGINE_DOWNLOAD_CONNECT_TIMEOUT).read_timeout(idle).build().map_err(|e| e.to_string())?;
-    for attempt in 0..2 {
-        let mut req = client.get(source.clone())
-            .header("x-scarlet-download", "1")
-            .header("x-scarlet-request-id", transfer.request.to_string());
-        if existing_bytes > 0 {
-            req = req.header(reqwest::header::RANGE, format!("bytes={existing_bytes}-"));
-        }
-        let mut res = req.send().await.map_err(|e| e.without_url().to_string())?;
-        transfer.stage = "headers";
-        transfer.status = res.status().as_u16();
-        let status = res.status();
-        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing_bytes > 0 {
-            let content_range = res.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or("");
-            let (_, total) = parse_content_range(content_range);
-            if total == Some(existing_bytes) {
-                transfer.bytes = existing_bytes;
-                return Ok(());
-            }
-            if attempt == 0 {
-                file.flush().await.map_err(|e| e.to_string())?;
-                file.get_mut().set_len(0).await.map_err(|e| e.to_string())?;
-                file.get_mut().seek(io::SeekFrom::Start(0)).await.map_err(|e| e.to_string())?;
-                existing_bytes = 0;
-                transfer.bytes = 0;
-                continue;
-            }
-        }
-        if !status.is_success() {
-            if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
-                if let Some(reason) = engine_refusal(&mut res).await { return Err(reason); }
-            }
-            return Err(format!("The engine could not deliver the file ({status})"));
-        }
-        if existing_bytes > 0 {
-            if status == reqwest::StatusCode::PARTIAL_CONTENT {
-                let content_range = res.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or("");
-                let (start, _) = parse_content_range(content_range);
-                if start == Some(existing_bytes) {
-                    file.get_mut().seek(io::SeekFrom::Start(existing_bytes)).await.map_err(|e| e.to_string())?;
-                    transfer.bytes = existing_bytes;
-                } else if attempt == 0 {
-                    file.flush().await.map_err(|e| e.to_string())?;
-                    file.get_mut().set_len(0).await.map_err(|e| e.to_string())?;
-                    file.get_mut().seek(io::SeekFrom::Start(0)).await.map_err(|e| e.to_string())?;
-                    existing_bytes = 0;
-                    transfer.bytes = 0;
-                    continue;
-                } else {
-                    return Err(EXPORT_STOPPED_ARRIVING.to_string());
-                }
-            } else {
-                // Server sent full 200 OK instead of 206: overwrite cleanly from byte 0.
-                file.flush().await.map_err(|e| e.to_string())?;
-                file.get_mut().set_len(0).await.map_err(|e| e.to_string())?;
-                file.get_mut().seek(io::SeekFrom::Start(0)).await.map_err(|e| e.to_string())?;
-                transfer.bytes = 0;
-            }
-        }
-        loop {
-            transfer.stage = "read";
-            let Some(chunk) = res.chunk().await.map_err(|e| {
-                if e.is_timeout() || e.is_body() || e.is_decode() { EXPORT_STOPPED_ARRIVING.to_string() } else { e.without_url().to_string() }
-            })? else { break };
-            transfer.bytes += chunk.len() as u64;
-            transfer.stage = "write";
-            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-        }
-        return Ok(());
-    }
-    Err(EXPORT_STOPPED_ARRIVING.to_string())
-}
-
 #[derive(serde::Serialize)]
 pub struct ExportCopyProgress {
     bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     total: Option<u64>,
-}
-
-/// Copy one file of the engine into `file`. A large export may take a long time to copy, while a stalled one never
-/// resumes, so each read has an idle limit and the copy has no total limit.
-async fn download_engine_file(
-    source: url::Url, idle: Duration, file: &mut (impl tokio::io::AsyncWrite + Unpin),
-    transfer: &mut ExportTransfer, mut progress: impl FnMut(ExportCopyProgress),
-) -> Result<(), String> {
-    use tokio::io::AsyncWriteExt;
-    // Only ever this computer's engine (`engine_file`), whose address carries the token: never through a proxy.
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(ENGINE_DOWNLOAD_CONNECT_TIMEOUT).read_timeout(idle).build().map_err(|e| e.to_string())?;
-    let mut res = client.get(source).header("x-scarlet-download", "1").header("x-scarlet-request-id", transfer.request.to_string())
-        .send().await.map_err(|e| e.without_url().to_string())?;
-    transfer.stage = "headers";
-    transfer.status = res.status().as_u16();
-    // This request always asks for the whole file. Never publish an unsolicited partial response.
-    if res.status() != reqwest::StatusCode::OK {
-        let status = res.status();
-        // A file the engine won't make, such as a kit past 4 GB, is refused before any of it is sent, in words for the
-        // editor: they are what the editor reads, not the status.
-        if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
-            if let Some(reason) = engine_refusal(&mut res).await { return Err(reason); }
-        }
-        return Err(format!("The engine could not deliver the file ({status})"));
-    }
-    let total = res.content_length();
-    let mut last = None;
-    let mut reported = 0;
-    loop {
-        transfer.stage = "read";
-        let Some(chunk) = res.chunk().await.map_err(|e| {
-            if e.is_timeout() || e.is_body() || e.is_decode() { EXPORT_STOPPED_ARRIVING.to_string() } else { e.without_url().to_string() }
-        })? else { break };
-        transfer.bytes += chunk.len() as u64;
-        transfer.stage = "write";
-        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-        if last.is_none_or(|at: std::time::Instant| at.elapsed() >= Duration::from_millis(100)) {
-            progress(ExportCopyProgress { bytes: transfer.bytes, total });
-            reported = transfer.bytes;
-            last = Some(std::time::Instant::now());
-        }
-    }
-    if transfer.bytes == 0 { return Err(EXPORT_STOPPED_ARRIVING.to_string()); }
-    if reported < transfer.bytes { progress(ExportCopyProgress { bytes: transfer.bytes, total }); }
-    Ok(())
-}
-
-/// The engine's own sentence for a refusal (`{ "error": { "message" } }`), read from the first 64 KB of its answer.
-async fn engine_refusal(res: &mut reqwest::Response) -> Option<String> {
-    let mut body = Vec::new();
-    while let Ok(Some(chunk)) = res.chunk().await {
-        body.extend_from_slice(&chunk);
-        if body.len() > 64 * 1024 { return None; }
-    }
-    let answer: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    let reason = answer["error"]["message"].as_str()?.trim();
-    (!reason.is_empty()).then(|| reason.to_owned())
 }
 
 async fn save_engine_file(
@@ -609,7 +441,7 @@ async fn save_engine_file(
         transfer.render = source.path().strip_prefix("/api/renders/").and_then(|path| path.strip_suffix("/file"))
             .filter(|id| id.strip_prefix("rnd_").is_some_and(|value| value.len() == 12 && value.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())))
             .map(str::to_owned);
-        if let Err(err) = download_engine_file_resumed(source, ENGINE_DOWNLOAD_IDLE_TIMEOUT, &mut file, existing_bytes, transfer).await {
+        if let Err(err) = transfer.save_file(source, ENGINE_DOWNLOAD_IDLE_TIMEOUT, &mut file, existing_bytes).await {
             let _ = file.flush().await;
             let on_disk = file.get_ref().metadata().await.map(|m| m.len()).unwrap_or(0);
             let preserve = kept && on_disk > 0 && is_retryable_download_failure(transfer.status, &err);
@@ -660,7 +492,7 @@ pub(crate) async fn get_video_export(
         let (std_file, temp) = export_temp_in(parent).map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?.into_parts();
         let mut file = tokio::io::BufWriter::with_capacity(1024 * 1024, tokio::fs::File::from_std(std_file));
         let mut transfer = ExportTransfer { request: uuid::Uuid::new_v4(), stage: "connect", status: 0, bytes: 0, render: None };
-        download_engine_file(source, ENGINE_DOWNLOAD_IDLE_TIMEOUT, &mut file, &mut transfer, progress).await?;
+        transfer.copy_file(source, ENGINE_DOWNLOAD_IDLE_TIMEOUT, &mut file, progress).await?;
         file.flush().await.map_err(|e| e.to_string())?;
         file.get_ref().sync_all().await.map_err(|e| e.to_string())?;
         drop(file);
@@ -876,6 +708,8 @@ pub(crate) async fn finish_text_export(destinations: &ExportDestinations, ticket
 #[cfg(test)]
 mod tests {
     use super::*;
+    use download::EXPORT_STOPPED_ARRIVING;
+    use std::time::Duration;
 
     #[cfg(unix)]
     #[test]
@@ -1287,21 +1121,30 @@ mod tests {
         assert!(kept["2"].get("temp").is_none() && kept["2"].get("saver").is_none());
     }
 
+    async fn export_request(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let (mut req, mut len) = ([0u8; 2048], 0);
+        while !req[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut req[len..]).await.unwrap();
+            assert_ne!(n, 0, "incomplete request");
+            len += n;
+        }
+        let head = String::from_utf8_lossy(&req[..len]).to_lowercase();
+        assert!(head.contains("\r\nx-scarlet-download: 1\r\n"));
+        assert!(head.contains("\r\nx-scarlet-request-id: "));
+        head
+    }
+
     async fn serve_export<Fut: std::future::Future<Output = ()> + Send>(
         content_length: usize,
         body: impl FnOnce(tokio::net::TcpStream) -> Fut + Send + 'static,
     ) -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/api/renders/rnd_000000000001/file", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let (mut req, mut len) = ([0u8; 1024], 0);
-            while !req[..len].windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = socket.read(&mut req[len..]).await.unwrap();
-                if n == 0 { break; }
-                len += n;
-            }
+            export_request(&mut socket).await;
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {content_length}\r\n\r\n").as_bytes()).await.unwrap();
             body(socket).await;
         });
@@ -1374,7 +1217,7 @@ mod tests {
     async fn download_export(url: &str, idle: Duration) -> (Result<(), String>, Vec<u8>, ExportTransfer) {
         let mut transfer = ExportTransfer { request: uuid::Uuid::nil(), stage: "connect", status: 0, bytes: 0, render: None };
         let mut body = Vec::new();
-        let saved = tokio::time::timeout(Duration::from_secs(5), download_engine_file(url.parse().unwrap(), idle, &mut body, &mut transfer, |_| {}))
+        let saved = tokio::time::timeout(Duration::from_secs(5), transfer.copy_file(url.parse().unwrap(), idle, &mut body, |_| {}))
             .await.expect("export download hung past timeout");
         (saved, body, transfer)
     }
@@ -1400,17 +1243,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_file_the_engine_refuses_as_too_large_says_why_in_its_own_words() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/api/kits/export?name=Matt", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let (mut req, mut len) = ([0u8; 1024], 0);
-            while !req[..len].windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = socket.read(&mut req[len..]).await.unwrap();
-                if n == 0 { break; }
-                len += n;
-            }
+            export_request(&mut socket).await;
             let body = r#"{"error":{"code":"kit_too_large","message":"A kit can be up to 4 GB. Leave out some of the larger files."}}"#;
             socket.write_all(format!("HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         });
@@ -1458,7 +1296,7 @@ mod tests {
 
     #[tokio::test]
     async fn resumes_a_partial_export_download_with_http_range_and_handles_416_at_end() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         let payload: Vec<u8> = (0..8192u32).map(|i| (i % 251) as u8).collect();
         let seen_ranges = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let seen_clone = seen_ranges.clone();
@@ -1468,13 +1306,7 @@ mod tests {
         let server = tokio::spawn(async move {
             for _ in 0..2 {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let (mut req, mut len) = ([0u8; 2048], 0);
-                while !req[..len].windows(4).any(|w| w == b"\r\n\r\n") {
-                    let n = socket.read(&mut req[len..]).await.unwrap();
-                    if n == 0 { break; }
-                    len += n;
-                }
-                let head = String::from_utf8_lossy(&req[..len]).to_lowercase();
+                let head = export_request(&mut socket).await;
                 let range = head.lines().find_map(|l| l.strip_prefix("range:")).map(|v| v.trim().to_string()).unwrap_or_default();
                 seen_clone.lock().unwrap().push(range.clone());
                 if let Some(offset) = range.strip_prefix("bytes=").and_then(|s| s.strip_suffix('-')).and_then(|s| s.parse::<usize>().ok()) {
@@ -1497,16 +1329,64 @@ mod tests {
         let std_file = OpenOptions::new().read(true).write(true).open(&partial).unwrap();
         let mut writer = tokio::io::BufWriter::new(tokio::fs::File::from_std(std_file));
         let mut transfer = ExportTransfer { request: uuid::Uuid::nil(), stage: "connect", status: 0, bytes: 0, render: None };
-        download_engine_file_resumed(url.parse().unwrap(), Duration::from_secs(2), &mut writer, 3000, &mut transfer).await.unwrap();
+        transfer.save_file(url.parse().unwrap(), Duration::from_secs(2), &mut writer, 3000).await.unwrap();
         writer.flush().await.unwrap();
         assert_eq!(std::fs::read(&partial).unwrap(), payload);
         assert_eq!(transfer.bytes, payload.len() as u64);
 
         // If already complete on disk, HTTP 416 with matching total treats the transfer as done.
         let mut transfer2 = ExportTransfer { request: uuid::Uuid::nil(), stage: "connect", status: 0, bytes: 0, render: None };
-        download_engine_file_resumed(url.parse().unwrap(), Duration::from_secs(2), &mut writer, payload.len() as u64, &mut transfer2).await.unwrap();
+        transfer2.save_file(url.parse().unwrap(), Duration::from_secs(2), &mut writer, payload.len() as u64).await.unwrap();
         assert_eq!(transfer2.bytes, payload.len() as u64);
         server.await.unwrap();
         assert_eq!(*seen_ranges.lock().unwrap(), vec!["bytes=3000-".to_string(), format!("bytes={}-", payload.len())]);
+    }
+
+    #[tokio::test]
+    async fn restarts_a_save_cleanly_when_the_engine_ignores_or_cannot_match_the_range() {
+        use tokio::io::AsyncWriteExt;
+        for first in [None, Some("206 Partial Content\r\nContent-Range: bytes 0-2/8"), Some("416 Range Not Satisfiable\r\nContent-Range: bytes */3")] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/api/file", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let head = export_request(&mut socket).await;
+                assert!(head.contains("\r\nrange: bytes=8-\r\n"));
+                if let Some(status) = first {
+                    socket.write_all(format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbad").as_bytes()).await.unwrap();
+                    drop(socket);
+                    (socket, _) = listener.accept().await.unwrap();
+                    assert!(!export_request(&mut socket).await.contains("\r\nrange:"));
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await.unwrap();
+            });
+
+            let partial = tempfile::NamedTempFile::new().unwrap();
+            fs::write(partial.path(), b"old-data").unwrap();
+            let mut writer = tokio::io::BufWriter::new(tokio::fs::File::from_std(partial.reopen().unwrap()));
+            let mut transfer = ExportTransfer { request: uuid::Uuid::nil(), stage: "connect", status: 0, bytes: 0, render: None };
+            transfer.save_file(url.parse().unwrap(), Duration::from_secs(2), &mut writer, 8).await.unwrap();
+            writer.flush().await.unwrap();
+            server.await.unwrap();
+            assert_eq!(fs::read(partial.path()).unwrap(), b"new");
+            assert_eq!((transfer.status, transfer.bytes), (200, 3));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_copy_never_accepts_an_unsolicited_partial_response() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/file", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(!export_request(&mut socket).await.contains("\r\nrange:"));
+            socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-2/9\r\nContent-Length: 3\r\n\r\nbad").await.unwrap();
+        });
+        let (result, body, transfer) = download_export(&url, Duration::from_secs(2)).await;
+        server.await.unwrap();
+        assert!(result.is_err());
+        assert!(body.is_empty());
+        assert_eq!((transfer.status, transfer.bytes), (206, 0));
     }
 }
