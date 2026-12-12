@@ -175,7 +175,9 @@ export const MediaAsset = z.object({
     duration: Seconds.optional(),
     /** True when the rendered graphic opaquely covers the full frame once settled (not a transparent overlay on A-cam). */
     fullFrame: z.boolean().optional(),
-    /** True when a full-frame graphic starts transparent (e.g. CSS fade-in), revealing what sits beneath at source 0. */
+    /** Largest fraction of the fitted video frame covered by opaque pixels in samples of a partial graphic. */
+    opaqueShare: z.number().min(0).max(1).optional(),
+    /** True when a graphic starts clear or faint and comes into view over the underlying picture. */
     fadesIn: z.boolean().optional(),
     /** True when a graphic ends transparent or faded out (e.g. CSS/JS exit animation), revealing what sits beneath at its end. */
     fadesOut: z.boolean().optional(),

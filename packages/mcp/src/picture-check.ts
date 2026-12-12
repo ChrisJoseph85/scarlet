@@ -48,7 +48,7 @@ export type PictureFinding = {
   shows?: string[]; before?: string[]; after?: string[];
   /** For `brief`: ends of it that are cuts in the recording itself, as `briefPictures` gives them. */
   recordingCuts?: BriefPicture["recordingCuts"];
-  /** For `brief`: true when an upper-track graphic or overlay faded out to reveal the picture beneath and another faded back in. */
+  /** For `brief`: true when a fade at either edge of an overlay switch reveals the picture beneath. */
   throughFade?: true;
   /** For `returnFraming`: seconds before the shift, kind of shift, ending overlay clip (or `opening: true`), next clip on a cut, zoom before/after, and move settle time. */
   seconds?: number;

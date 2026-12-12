@@ -1,11 +1,11 @@
-import { applyOps, clipDuration, clipEnd, cutSliverLimit, sourceToTimeline, type ColorClip, type MediaAsset, type MediaClip, type Timeline, type TimelineOp } from "@scarlet/timeline";
+import { applyOps, clipDuration, clipEnd, cutSliverLimit, planTransitions, sourceToTimeline, type ColorClip, type MediaAsset, type MediaClip, type Timeline, type TimelineOp } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { round3 } from "./analysis.js";
 import { maskRectAt, pictureBox, type Box } from "./framing.js";
 
 /** Pictures on screen for less than this between two others are reported. How long one should hold is the skill's call. */
 export const BRIEF_PICTURE_SECONDS = 1;
-/** Underlying footage (such as A-roll) exposed for less than this between two fading full-frame graphics/overlays is reported. */
+/** Underlying footage (such as A-roll) exposed for less than this between graphics with a fading edge is reported. */
 export const BRIEF_FADE_GAP_SECONDS = 1.5;
 
 /** A picture the edit shows for a moment between two others. Times are seconds on the edited timeline. */
@@ -23,8 +23,8 @@ export interface BriefPicture {
    */
   recordingCuts?: Array<{ at: number; clip: string; source: number; changed: number }>;
   /**
-   * True when an upper-track graphic or overlay fades out to reveal the picture beneath for a moment (or dips through
-   * it at a touching join) and another fades back in.
+   * True when a fade on either side of a switch between overlays exposes the picture beneath. The clips can touch
+   * even when the outgoing graphic disappears before its replacement is visible.
    */
   throughFade?: true;
 }
@@ -118,16 +118,19 @@ export function isOpaqueAsset(asset: MediaAsset | undefined): asset is MediaAsse
 /** Whether `clip` fades in through alpha at its start, revealing whatever lies beneath as it enters. */
 function clipFadesIn(clip: PictureClip, asset: MediaAsset | undefined): boolean {
   if (clip.kind !== "media") return false;
-  return clip.videoFadeIn > 0 || (!clip.freezeFrame && asset?.graphic?.fadesIn === true && clip.sourceIn <= 0.05);
+  return clip.videoFadeIn > 0 || playsGraphicEdge(clip, asset, "in");
 }
 
 /** Whether `clip` fades out through alpha at its end, revealing whatever lies beneath as it leaves. */
 function clipFadesOut(clip: PictureClip, asset: MediaAsset | undefined): boolean {
-  return clip.kind === "media" && (clip.videoFadeOut > 0 || playsGraphicExit(clip, asset));
+  return clip.kind === "media" && (clip.videoFadeOut > 0 || playsGraphicEdge(clip, asset, "out"));
 }
 
-function playsGraphicExit(clip: MediaClip, asset: MediaAsset | undefined) {
-  return !clip.freezeFrame && asset?.graphic?.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05);
+function playsGraphicEdge(clip: MediaClip, asset: MediaAsset | undefined, edge: "in" | "out") {
+  if (clip.freezeFrame || !asset?.graphic) return false;
+  const sourceStart = clip.reverse ? edge === "out" : edge === "in";
+  return sourceStart ? asset.graphic.fadesIn === true && clip.sourceIn <= 0.05
+    : asset.graphic.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05);
 }
 
 /**
@@ -137,7 +140,7 @@ function playsGraphicExit(clip: MediaClip, asset: MediaAsset | undefined) {
  * graphics) from the top track down to the first that fills the video. A cut between two pieces of a recording at the
  * same framing is not a change of picture, and neither is a framing that moves on across a clip edge. A direct
  * transition or single-track fade is left alone, while an upper-track graphic or overlay fading out to reveal the
- * picture beneath briefly (or dipping through it at a touching join) before another fades back in is reported with
+ * picture beneath briefly (or dipping through it at a touching join) before another takes its place is reported with
  * `throughFade: true`.
  *
  * A recording can cut inside a clip too. A pass laid 2.5 s of a screen recording over the camera in which the recording
@@ -151,9 +154,12 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
 
 type Cut = NonNullable<BriefPicture["recordingCuts"]>[number];
 
-function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number },
+function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number; fps?: number },
   cuts?: ReadonlyMap<string, readonly RecordingCut[]>) {
   const assets = new Map(media.map(m => [m.id, m]));
+  // A transparent graphic can reveal the camera as it clears without ever hiding the entire shot.
+  // Keep those edges separate from the opaque layers that determine cuts and occlusion.
+  const graphics: Array<{ clip: MediaClip; asset: MediaAsset; order: number; end: number }> = [];
   const layers: SceneLayer[] = timeline.tracks.flatMap((track, order) => track.kind !== "video" || track.hidden ? [] :
     track.clips.flatMap((clip): SceneLayer[] => {
       if (clip.enabled === false) return [];
@@ -163,6 +169,7 @@ function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas
       }
       if (clip.kind !== "media" || clip.opacity <= 0) return [];
       const asset = assets.get(clip.mediaId);
+      if (asset?.kind === "graphic") graphics.push({ clip, asset, order, end: clipEnd(clip) });
       if (!isOpaqueAsset(asset)) return [];
       return [{ clip, order, source: { width: asset.width || canvas.width, height: asset.height || canvas.height } }];
     }));
@@ -297,12 +304,63 @@ function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas
       (clip.videoFadeIn > 0 && near(clip.timelineIn, c.exactAt, 0.002)) ||
       (clip.videoFadeOut > 0 && near(clipEnd(clip), c.exactAt, 0.002))));
   const filling = (shown: readonly SceneShown[]) => shown.find(fills);
-  return { assets, changes, picture, filling, blended, start, end };
+  // A requested dissolve with no spare footage can play as a straight cut.
+  let transitions: Map<string, string | undefined> | undefined;
+  const playsTransition = (out: PictureClip, into: PictureClip) => {
+    if (into.kind !== "media" || !into.transitionIn) return false;
+    transitions ??= new Map(planTransitions(timeline, assets, canvas.fps ?? 30).joins
+      .filter(j => j.end > j.start).map(j => [j.clipId, j.outgoingClipId]));
+    return transitions.get(into.id) === out.id;
+  };
+  return { assets, changes, picture, filling, blended, start, end, graphics, canvas, playsTransition };
 }
 
 type PictureChanges = ReturnType<typeof pictureChanges>;
 
-function briefPicturesIn({ assets, changes, picture, filling, blended, start, end }: PictureChanges, min: number): BriefPicture[] {
+/** Catch a card clearing just as another graphic takes over, including exits animated inside the page.
+ * The camera can move or cut underneath without interrupting the sequence of graphics. */
+function graphicFadeDips({ graphics, picture, filling, canvas, playsTransition }: PictureChanges, limit: number): BriefPicture[] {
+  if (graphics.length < 2) return [];
+  const found: BriefPicture[] = [];
+  const visibleAt = ({ clip, asset, order }: typeof graphics[number], t: number) => {
+    const cover = filling(picture(t));
+    if (cover && cover.order > order) return false;
+    return !!sourceOnScreen(clip, t - clip.timelineIn, { width: asset.width || canvas.width, height: asset.height || canvas.height }, canvas);
+  };
+  // Exclude small overlays such as name straps. Older renders only recorded built-in animation,
+  // so a pair with no coverage measurement needs evidence of a rendered entrance or exit.
+  const cards = graphics.filter(({ asset }) => (asset.graphic?.opaqueShare ?? 1) >= 0.125)
+    .sort((a, b) => a.clip.timelineIn - b.clip.timelineIn);
+  // Use the last edge still showing. A short insert layered inside a longer one can start later and end earlier.
+  let last: typeof cards[number] | undefined;
+  for (const b of cards) {
+    const a = last;
+    if (!a || b.end >= a.end) last = b;
+    if (!a) continue;
+    const from = a.end, to = b.clip.timelineIn, gap = to - from;
+    if (gap < -1e-6 || gap >= limit - 1e-6 || a.clip.mediaId === b.clip.mediaId) continue;
+    const out = clipFadesOut(a.clip, a.asset), into = clipFadesIn(b.clip, b.asset);
+    if (!out && !into) continue;
+    if (!(out && into) && !a.clip.videoFadeOut && !b.clip.videoFadeIn && playsTransition(a.clip, b.clip)) continue;
+    if (a.asset.graphic?.opaqueShare === undefined && b.asset.graphic?.opaqueShare === undefined &&
+        !playsGraphicEdge(a.clip, a.asset, "out") && !playsGraphicEdge(b.clip, b.asset, "in") &&
+        !isOpaqueAsset(a.asset) && !isOpaqueAsset(b.asset)) continue;
+    if (!visibleAt(a, from - 1e-6) || !visibleAt(b, to + 1e-6)) continue;
+    const order = Math.min(a.order, b.order);
+    const middle = (from + to) / 2;
+    if (gap > 1e-6 && picture(middle).some(s => s.order >= order)) continue;
+    const beneath = picture(middle, order);
+    if (!beneath.length) continue;
+    found.push({
+      from: round3(from), to: round3(to), seconds: round3(Math.max(0, gap)), throughFade: true,
+      before: [a.clip.id], after: [b.clip.id], shows: beneath.map(s => s.clip.id),
+    });
+  }
+  return found;
+}
+
+function briefPicturesIn(scene: PictureChanges, min: number): BriefPicture[] {
+  const { assets, changes, picture, filling, blended, start, end } = scene;
   const found: BriefPicture[] = [];
   const coveredByOverlayGap = new Set<number>();
   const maxFadeLimit = min >= BRIEF_PICTURE_SECONDS ? Math.max(min, BRIEF_FADE_GAP_SECONDS) : min;
@@ -332,7 +390,7 @@ function briefPicturesIn({ assets, changes, picture, filling, blended, start, en
       if (beneath.length) {
         const outFades = clipFadesOut(outFill.clip, outFill.clip.kind === "media" ? assets.get(outFill.clip.mediaId) : undefined);
         const inFades = clipFadesIn(inTouch.clip, inTouch.clip.kind === "media" ? assets.get(inTouch.clip.mediaId) : undefined);
-        const directTransition = outFill.order === inTouch.order && inTouch.clip.kind === "media" && !!inTouch.clip.transitionIn &&
+        const directTransition = inTouch.clip.kind === "media" && scene.playsTransition(outFill.clip, inTouch.clip) &&
           (outFill.clip.kind !== "media" || outFill.clip.videoFadeOut === 0) && inTouch.clip.videoFadeIn === 0 && !(outFades && inFades);
         if ((outFades || inFades) && !directTransition) {
           found.push({
@@ -405,7 +463,11 @@ function briefPicturesIn({ assets, changes, picture, filling, blended, start, en
       });
     }
   }
-  return found;
+  // Keep the richer list of shots from the full-frame check when both saw the same join.
+  for (const dip of graphicFadeDips(scene, maxFadeLimit)) {
+    if (!found.some(f => f.before.includes(dip.before[0]!) && f.after.includes(dip.after[0]!))) found.push(dip);
+  }
+  return found.sort((a, b) => a.from - b.from);
 }
 
 /** A visible zoom or reposition followed by a different full-frame picture, possibly with the old one as an inset.
@@ -492,17 +554,19 @@ export function newPictureWarnings(...args: Parameters<typeof comparePictures>) 
   return { brief, moves };
 }
 
-export const BRIEF_PICTURES_NEXT = `Each stretch in briefPictures shows that picture for under ${BRIEF_PICTURE_SECONDS} s between two others (or at the start or end of the edit), from \`from\` to \`to\` in seconds of the edit. ` +
+export const BRIEF_PICTURES_NEXT = `Each stretch in briefPictures without a fade shows that picture for under ${BRIEF_PICTURE_SECONDS} s between two others (or at the start or end of the edit), from \`from\` to \`to\` in seconds of the edit. ` +
   "If it shouldn't play that briefly, run the shot before or after over it, or move the change onto the same cut. " +
   "An end listed in recordingCuts is a cut in the recording itself, at `source` seconds of it, such as a switch to another window or page, " +
   "and `changed` is how much of what the clip shows changed there, in percent: to keep it off screen, end or start the clip on that cut, " +
   "or take the picture from a stretch of the recording that holds.";
 
-export const BRIEF_FADE_NEXT = "When `throughFade` is true, a graphic or overlay fades out to show the picture beneath for that moment (or dips through it at a touching join) and another fades straight back in. " +
-  "Where the picture beneath shouldn't show, join the two into one graphic, cut or crossfade straight from one to the other (`transitionIn`, with no fade out or in), or hold the picture beneath longer.";
+export const BRIEF_FADE_NEXT = "In briefPictures, `throughFade` means a fade at the end of `before` or the start of `after` reveals the picture beneath. " +
+  "`from` and `to` are the clip edges in timeline seconds. Even at zero gap, check for a fade built into either graphic and a camera move between them. " +
+  "For a direct switch, hold the outgoing picture until the incoming one is visible. Remove clip fades and trim or redraw any built-in fades at the join.";
 
 export const briefPicturesNext = (brief: readonly BriefPicture[]) =>
-  brief.some(b => b.throughFade) ? `${BRIEF_PICTURES_NEXT} ${BRIEF_FADE_NEXT}` : BRIEF_PICTURES_NEXT;
+  !brief.some(b => b.throughFade) ? BRIEF_PICTURES_NEXT
+    : brief.every(b => b.throughFade) ? BRIEF_FADE_NEXT : `${BRIEF_PICTURES_NEXT} ${BRIEF_FADE_NEXT}`;
 
 /** A picture this short between two others is a flash: its edge goes onto the cut beside it unless the save says `briefPictures: "keep"`. */
 export const FLASH_SECONDS = 0.1;
@@ -1119,7 +1183,7 @@ export function graphicEndsBeforeCut(
     if (findUnderlyingFramingExit(entry)) continue;
 
     const hasClipFade = clip.videoFadeOut > 0;
-    const hasGraphicFade = playsGraphicExit(clip, asset);
+    const hasGraphicFade = playsGraphicEdge(clip, asset, "out");
     const fades = hasClipFade || hasGraphicFade;
 
     let cutAt: number | undefined;
@@ -1187,7 +1251,7 @@ export function graphicHoldsDuringReturn(
     if (!move) continue;
     const moveDur = move.moveTo - move.moveFrom;
     const hasClipFade = clip.videoFadeOut >= Math.min(0.25, moveDur * 0.4);
-    const hasGraphicFade = playsGraphicExit(clip, asset);
+    const hasGraphicFade = playsGraphicEdge(clip, asset, "out");
     const lingersPastReturn = gEnd > move.moveTo + 0.25;
     // A keyframed slide can leave at full opacity. Compare positions inside
     // the move so a hard step on the last frame still counts as a hold.
@@ -1261,4 +1325,5 @@ export const GRAPHIC_ENDS_BEFORE_CUT_NEXT =
 
 export const GRAPHIC_HOLDS_DURING_RETURN_NEXT =
   "Each entry in graphicHoldsDuringReturn is an overlay graphic or image (`clip`, ending at `graphicEnd`) that either stays frozen at full opacity until its final frame or lingers past the end of the underlying camera's smooth return to full screen (`underClip`, `moveFrom`–`moveTo` s). " +
-  "Everything in that layout — the camera return, any backdrop/edge fade or surrounding graphics, and the screenshot/image itself — should exit seamlessly together all at once (never fading out the graphics first and waiting to fade out the image): align `graphicEnd` with `moveTo`. For a sliding panel use matching position keyframes on the whole graphic (see slideExitOption when available). For a fade, match `fields: { exitDuration }` or a static image’s `videoFadeOut` to `moveTo - moveFrom`.";
+  "If another graphic takes over right away, check whether the camera should stay framed for the switch instead of moving back. " +
+  "For a return to camera alone, everything in that layout — the camera return, any backdrop/edge fade or surrounding graphics, and the screenshot/image itself — should exit seamlessly together all at once (never fading out the graphics first and waiting to fade out the image): align `graphicEnd` with `moveTo`. For a sliding panel use matching position keyframes on the whole graphic (see slideExitOption when available). For a fade, match `fields: { exitDuration }` or a static image’s `videoFadeOut` to `moveTo - moveFrom`.";

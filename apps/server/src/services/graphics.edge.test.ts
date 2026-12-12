@@ -504,7 +504,7 @@ describe("drawing a graphic", () => {
     }
   });
 
-  it("records fullFrame, fadesIn, and fadesOut on rendered full-screen graphics and omits them on overlays", async () => {
+  it("measures the opaque area and both animated edges of full-screen graphics and overlays", async () => {
     const mockMovie = async (opts: { output: string }) => {
       writeFileSync(opts.output, "fake-mov");
       return { output: opts.output, frames: 90, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 5 };
@@ -534,6 +534,18 @@ describe("drawing a graphic", () => {
       const overlay = await draw({ options: { duration: 3, name: "Lower third" } });
       expect((overlay.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        opaqueShare: 0.1,
+      });
+
+      // A partly visible entrance is still a fade, even when the requested checks skip both ends.
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => ({ time, box: { left: 0, top: 0, right: 0.5, bottom: 1 },
+          opaqueShare: time === 0 ? 0.02 : 0.47, alphaShare: time === 0 ? 0.05 : 0.48 })));
+      const entering = await draw({ options: { duration: 3, name: "Report", checkTimes: [1.5] } });
+      expect((entering.media as { graphic?: unknown })?.graphic).toEqual({
+        source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        opaqueShare: 0.47,
+        fadesIn: true,
       });
 
       // Transparent lower third that fades out at the final frame: records fadesOut without fullFrame or fadesIn.
@@ -544,27 +556,43 @@ describe("drawing a graphic", () => {
       const fadingOverlay = await draw({ options: { duration: 3, name: "Fading lower third" } });
       expect((fadingOverlay.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        opaqueShare: 0.1,
         fadesOut: true,
       });
 
-      // Multi-beat overlay whose final beat is smaller than an earlier peak, but holds steady into the final frame: NOT fadesOut.
+      // The first and last beats are smaller than the middle one, but each holds steady through its edge.
       drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
-        times.map(time => time < 2.0
+        times.map(time => time > 1.0 && time < 2.0
           ? { time, box: { left: 0.1, top: 0.2, right: 0.9, bottom: 0.8 }, opaqueShare: 0.35, alphaShare: 0.4 }
           : { time, box: { left: 0.05, top: 0.75, right: 0.45, bottom: 0.9 }, opaqueShare: 0.06, alphaShare: 0.07 }));
       const multiBeat = await draw({ options: { duration: 3, name: "Multi-beat" } });
       expect((multiBeat.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        opaqueShare: 0.35,
       });
 
-      // Staggered exit where only a translucent dark backdrop fades out while the solid screenshot stays opaque: NOT fadesOut.
+      // Only the translucent backdrop fades in and out. The solid screenshot stays opaque.
       drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
-        times.map(time => time >= 2.95
+        times.map(time => time === 0 || time >= 2.95
           ? { time, box: { left: 0.55, top: 0.15, right: 0.95, bottom: 0.85 }, opaqueShare: 0.15, alphaShare: 0.16 }
           : { time, box: { left: 0.5, top: 0, right: 1, bottom: 1 }, opaqueShare: 0.15, alphaShare: 0.52 }));
       const backdropOnlyFade = await draw({ options: { duration: 3, name: "Staggered side card" } });
       expect((backdropOnlyFade.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        opaqueShare: 0.15,
+      });
+
+      // The entire overlay is translucent, with clear frames at both ends.
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => time === 0 || time >= 2.95
+          ? { time, box: null }
+          : { time, box: { left: 0, top: 0, right: 0.5, bottom: 1 }, opaqueShare: 0, alphaShare: 0.25 }));
+      const translucent = await draw({ options: { duration: 3, name: "Translucent chart" } });
+      expect((translucent.media as { graphic?: unknown })?.graphic).toEqual({
+        source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        opaqueShare: 0,
+        fadesIn: true,
+        fadesOut: true,
       });
 
       // Full-screen opaque MP4 template with legacy `const exitDur = 0.30;` marks fadesOut even over an opaque backdrop;

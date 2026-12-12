@@ -501,6 +501,86 @@ describe("briefPictures across full-screen graphics and fades over A-roll", () =
     expect(briefPictures(overlays, gfxMedia, hd)).toEqual([]);
   });
 
+  const cards = [
+    ...gfxMedia,
+    { id: "chart", kind: "graphic", duration: 5, hasAlpha: true, graphic: { source: "chart.html", fadesOut: true } },
+    { id: "report", kind: "graphic", duration: 5, hasAlpha: true, graphic: { source: "report.html" } },
+    { id: "card", kind: "graphic", duration: 5, hasAlpha: true, graphic: { source: "card.html", opaqueShare: 0.21 } },
+    { id: "panel", kind: "graphic", duration: 5, hasAlpha: true, graphic: { source: "panel.html", opaqueShare: 0.5, fadesIn: true } },
+    { id: "badge", kind: "graphic", duration: 5, hasAlpha: true, graphic: { source: "badge.html", opaqueShare: 0.04, fadesOut: true } },
+  ] as MediaAsset[];
+  const insert = (id: string, mediaId: string, timelineIn: number, extra = {}, trackId = "v2") => ({
+    op: "addClip", trackId, clip: { id, kind: "media", mediaId, sourceIn: 0, sourceOut: 5, timelineIn, ...extra },
+  });
+
+  it("reports a floating chart's rendered exit into a half-screen graphic saved later, even as the camera eases back", () => {
+    const before = overAroll([
+      { op: "updateClip", clipId: "aroll", patch: { keyframes: [
+        { time: 9.3, transform: { scale: 1.2, x: 0.1 } }, { time: 10, transform: { scale: 1, x: 0 } },
+      ] } },
+      insert("first", "chart", 5),
+    ]);
+    const after = applyOps(before, [insert("second", "report", 10)] as never);
+    const dip = { from: 10, to: 10, seconds: 0, before: ["first"], after: ["second"], shows: ["aroll"], throughFade: true as const };
+    expect(newPictureWarnings(before, after, cards, hd).brief).toEqual([dip]);
+    expect(briefPictures(after, cards, hd)).toEqual([dip]);
+    expect(newBriefPictures(after, after, cards, hd)).toEqual([]);
+    expect(flashesOntoCuts(before, after, cards, hd, () => true).ops).toEqual([]);
+    expect(graphicEndsBeforeCut(after, cards, hd, [dip] as const)).toEqual([]);
+  });
+
+  it("checks short gaps between partial graphics on different tracks, including one-sided entrances and timeline fades", () => {
+    const pair = (a: string, b: string, gap: number, out = {}, into = {}) => overAroll([
+      { op: "addTrack", track: { id: "v3", kind: "video", name: "Panel", clips: [] } },
+      insert("a", a, 5, out), insert("b", b, 10 + gap, into, "v3"),
+    ]);
+    for (const tl of [pair("card", "panel", 1), pair("chart", "report", 1), pair("card", "g1", 1, { videoFadeOut: 0.2 }),
+      pair("g1", "card", 1, {}, { videoFadeIn: 0.2 })]) {
+      expect(briefPictures(tl, cards, hd)).toEqual([
+        { from: 10, to: 11, seconds: 1, before: ["a"], after: ["b"], shows: ["aroll"], throughFade: true },
+      ]);
+    }
+    expect(briefPictures(pair("chart", "panel", 1.6), cards, hd)).toEqual([]);
+    expect(briefPictures(pair("chart", "panel", -0.4), cards, hd)).toEqual([]);
+    expect(briefPictures(pair("card", "panel", 0, {}, { sourceIn: 1 }), cards, hd)).toEqual([]);
+    expect(briefPictures(pair("chart", "report", 0, { sourceOut: 4, timelineIn: 6 }), cards, hd)).toEqual([]);
+    expect(briefPictures(pair("chart", "report", 0, { freezeFrame: true }), cards, hd)).toEqual([]);
+    expect(briefPictures(pair("chart", "report", 0, { reverse: true }), cards, hd)).toEqual([]);
+    expect(briefPictures(pair("panel", "report", 0, { reverse: true }), cards, hd)).toHaveLength(1);
+    expect(briefPictures(pair("badge", "panel", 0), cards, hd)).toEqual([]);
+    expect(briefPictures(pair("chart", "panel", 0, {}, { enabled: false }), cards, hd)).toEqual([]);
+  });
+
+  it("compares the graphics at the switch even if another layer came and went, or a requested dissolve has no handles", () => {
+    const pair = [
+      insert("a", "chart", 5),
+      insert("b", "panel", 10, { transitionIn: { type: "dissolve", duration: 0.4 } }),
+    ];
+    const layers = [
+      { op: "addTrack", track: { id: "v3", kind: "video", name: "Extra", clips: [] } },
+      insert("short", "card", 6, { sourceOut: 2 }, "v3"),
+    ];
+    for (const ops of [pair, [...layers, ...pair]]) {
+      expect(briefPictures(overAroll(ops), cards, hd)).toEqual([
+        { from: 10, to: 10, seconds: 0, before: ["a"], after: ["b"], shows: ["aroll"], throughFade: true },
+      ]);
+    }
+  });
+
+  it("leaves clean graphic switches, continuous source splits and covered joins alone", () => {
+    const pair = [insert("a", "chart", 5), insert("b", "report", 10)];
+    const cover = [
+      { op: "addTrack", track: { id: "top", kind: "video", name: "Cover", clips: [] } },
+      insert("cover", "g2", 8, {}, "top"),
+    ];
+    for (const ops of [
+      [insert("a", "card", 5), insert("b", "report", 10)],
+      [insert("a", "chart", 5, { sourceOut: 4 }), insert("b", "panel", 9, { sourceIn: 1, transitionIn: { type: "dissolve", duration: 0.3 } })],
+      [insert("a", "chart", 5, { sourceOut: 3 }), insert("b", "chart", 8, { sourceIn: 3 })],
+      [...pair, ...cover],
+    ]) expect(briefPictures(overAroll(ops), cards, hd)).toEqual([]);
+  });
+
   it("catches fading graphics across separate tracks and across a camera framing cut inside the brief A-roll gap", () => {
     const tl = applyOps(emptyTimeline("p"), [
       { op: "addTrack", track: { id: "v2", kind: "video", name: "Gfx 1", clips: [] } },

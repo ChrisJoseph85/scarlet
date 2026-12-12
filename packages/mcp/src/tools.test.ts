@@ -791,9 +791,41 @@ describe("timeline_framing", () => {
       expect(result.briefPictures).toEqual([
         { from: 6, to: 6.4, seconds: 0.4, shows: ["cam", "s0"], before: ["gfx1"], after: ["gfx2"], throughFade: true },
       ]);
-      expect(result.briefNext).toContain("a graphic or overlay fades out to show the picture beneath for that moment");
+      expect(result.briefNext).toContain("reveals the picture beneath");
       expect(result.clearanceNext).toBeUndefined();
       expect(result.metCut).toBeUndefined();
+    } finally { await c.close(); }
+  });
+
+  it("identifies a built-in fade between separately saved overlays and clears it after a direct switch", async () => {
+    mock.state.project.media = [...mock.state.project.media];
+    for (const id of ["chart", "panel"]) mock.state.project.media.push({
+      id, kind: "graphic", name: id, path: id + ".mov", duration: 5, width: 1920, height: 1080, hasAudio: false, hasAlpha: true,
+      graphic: { source: id + ".html", opaqueShare: 0.3, ...(id === "chart" && { fadesOut: true }) },
+    });
+    const c = await connect();
+    const save = async (ops: object[]) => JSON.parse(textOf(await ok(c, "timeline_propose", {
+      ops, fromVersion: mock.state.timeline!.version, description: "Illustrate the comparison", reason: "Show each source on its cue.",
+    })).split("\n")[0]!);
+    try {
+      await ok(c, "timeline_get");
+      await save([
+        { op: "addTrack", track: { id: "v3", kind: "video", name: "Cards", clips: [] } },
+        { op: "addClip", trackId: "v3", clip: { id: "first", kind: "media", mediaId: "chart", sourceIn: 0, sourceOut: 5, timelineIn: 2, volume: 0 } },
+      ]);
+      const result = await save([
+        { op: "addClip", trackId: "v3", clip: { id: "next", kind: "media", mediaId: "panel", sourceIn: 0, sourceOut: 5, timelineIn: 7, volume: 0 } },
+      ]);
+      expect(result.briefPictures).toEqual([
+        { from: 7, to: 7, seconds: 0, shows: ["cam", "s0"], before: ["first"], after: ["next"], throughFade: true },
+      ]);
+      expect(result.briefNext).toContain("zero gap");
+      expect(result.metCut).toBeUndefined();
+      const direct = await save([
+        { op: "updateClip", clipId: "first", patch: { sourceOut: 4 } },
+        { op: "updateClip", clipId: "next", patch: { timelineIn: 6 } },
+      ]);
+      expect(direct.briefPictures).toBeUndefined();
     } finally { await c.close(); }
   });
 

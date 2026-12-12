@@ -726,6 +726,69 @@ it.each(["balanced", "less"] as const)("preserves a measured quick scene switch 
   expect(reviewNotes()).toEqual([]);
 });
 
+function addGraphicPair(task: Task, gap: number) {
+  const { ctx } = app;
+  for (const id of ["Chart", "Report"]) {
+    ctx.repos.projects.putMedia(projectId, {
+      id, name: `${id}.mov`, path: `${id}.mov`, kind: "graphic", hasAlpha: true, hasAudio: false, width: 1920, height: 1080, duration: 5,
+      graphic: { source: `graphics/${id}/index.html`, ...(id === "Chart" && { fadesOut: true }) },
+    }, "ready");
+  }
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description: "Add a chart and report beside the speaker", skipRender: true,
+    ops: [
+      { op: "addClip", trackId: "v2", clip: { id: "chart", kind: "media", mediaId: "Chart", sourceIn: 0, sourceOut: 5, timelineIn: 25 } },
+      { op: "addClip", trackId: "v2", clip: { id: "report", kind: "media", mediaId: "Report", sourceIn: 0, sourceOut: 5, timelineIn: 30 + gap } },
+    ],
+  });
+}
+
+it.each([
+  ["balanced", 0], ["balanced", 1], ["less", 0], ["less", 1],
+] as const)("checks a fade between transparent graphics on %s with a %s s gap", (checkIn, gap) => {
+  const { ctx } = app;
+  ctx.repos.settings.update({ checkIn });
+  const { task } = setupEditWithWatch("none");
+  addGraphicPair(task, gap);
+  // When the closing check also ran, use the specific measurement once, under its existing id.
+  const id = `picture-brief:cam@${(30 + gap / 2).toFixed(1)}`;
+  if (gap) leaveFindings(task, [{ id, kind: "picture", start: 30, end: 30 + gap, what: "A picture shows for only a moment" }]);
+  done(task, "Done");
+  const review = checks()[0]!;
+  const what = gap ? "A fade reveals the shot beneath in the 1.00 s gap between “Chart” and “Report”"
+    : "A fade reveals the shot beneath where “Chart” meets “Report”";
+  expect(watchReviewCheckContext(ctx, review).final!.closingCheckLeft).toEqual([
+    { id, kind: "picture", start: 30, end: 30 + gap, what },
+  ]);
+  done(review, "[]");
+  expect(repairFindings()).toEqual([{ start: 30, end: 30 + gap, check: what, unverified: true }]);
+  expect(reviewNotes()).toEqual([]);
+});
+
+it("on Less, preserves a kept graphic fade and does not reopen it after a volume change", () => {
+  const { ctx } = app;
+  ctx.repos.settings.update({ checkIn: "less" });
+  const { task } = setupEditWithWatch("none");
+  addGraphicPair(task, 1);
+  appendTaskEvent(ctx, ctx.repos.tasks.get(task.id)!, {
+    type: "log", text: "", data: { kind: "repeat_kept", version: head().version, ids: ["picture-brief:cam@30.5"] },
+  });
+  done(task, "Done");
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([]);
+  done(checks()[0]!, "[]");
+  const next = makeEdit();
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: next.id, intent: "requested", description: "Lower the volume", skipRender: true,
+    ops: [{ op: "updateClip", clipId: "raw", patch: { volume: 0.5 } }],
+  });
+  done(next, "Done");
+  const review = checks()[1]!;
+  expect(watchReviewCheckContext(ctx, review).final!.closingCheckLeft).toMatchObject([{ id: "picture-brief:cam@30.5" }]);
+  done(review, "[]");
+  expect(reviewRepairs()).toEqual([]);
+  expect(reviewNotes()).toEqual([]);
+});
+
 it("leaves a deliberate fast shot of half a second or more to the editing run's judgement", () => {
   const { ctx } = app;
   const { task } = setupEditWithWatch("none");
@@ -738,8 +801,15 @@ it("leaves a deliberate fast shot of half a second or more to the editing run's 
       { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
       { op: "addClip", trackId: "v_broll", clip: { id: "clip1", kind: "media", mediaId: "b1", sourceIn: 0, sourceOut: 0.5, timelineIn: 25, volume: 0 } },
       { op: "addClip", trackId: "v_broll", clip: { id: "clip2", kind: "media", mediaId: "b2", sourceIn: 0, sourceOut: 0.5, timelineIn: 25.5, volume: 0 } },
+      // A longer pause between ordinary video fades is not a graphic handoff.
+      { op: "addClip", trackId: "v_broll", clip: { id: "clip3", kind: "media", mediaId: "b1", sourceIn: 0, sourceOut: 5, timelineIn: 35, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "clip4", kind: "media", mediaId: "b2", sourceIn: 0, sourceOut: 5, timelineIn: 41, videoFadeIn: 0.3 } },
     ],
-    timelineEdits: [{ label: "Montage", range: { start: 25, end: 26 } }],
+    timelineEdits: [
+      { label: "Montage", range: { start: 25, end: 26 } },
+      { label: "First shot", range: { start: 35, end: 40 } },
+      { label: "Second shot", range: { start: 41, end: 46 } },
+    ],
   });
   done(task, "Done");
   expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([]);

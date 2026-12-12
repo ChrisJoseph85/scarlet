@@ -206,13 +206,31 @@ function briefPictureLeftovers(
   const measure = (tl: Timeline) => briefPictures(tl, project.media, project.settings, BRIEF_PICTURE_SECONDS, cutsMap.size ? cutsMap : undefined);
   const found = measure(head);
   if (!found.length) return { direct, leads };
+  const clips = new Map(head.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => [c.id, c] as const)));
+  // The picture check already limits graphic-to-graphic fades. Even a second of bare footage
+  // between them can interrupt the sequence. Keep the shorter flash limit for ordinary shots.
+  const graphics = new Map(project.media.filter(m => m.kind === "graphic").map(m => [m.id, m.name]));
+  const graphicFades = new Map<BriefPicture, string>();
+  for (const b of found) {
+    if (!b.throughFade) continue;
+    const name = (ids: string[]) => {
+      const clip = clips.get(ids.find(id => !b.shows.includes(id)) ?? "");
+      const title = clip && graphics.get(clip.mediaId)?.replace(/\.(mov|mp4|webm|png)$/i, "");
+      // Keep both names within the 120-character review note.
+      return title && title.length > 26 ? `${title.slice(0, 25)}…` : title;
+    };
+    const out = name(b.before), into = name(b.after);
+    if (out && into) graphicFades.set(b, b.seconds === 0
+      ? `A fade reveals the shot beneath where “${out}” meets “${into}”`
+      : `A fade reveals the shot beneath in the ${b.seconds.toFixed(2)} s gap between “${out}” and “${into}”`);
+  }
+  const needsReview = (b: BriefPicture) => b.seconds < QUICK_SWITCH_SECONDS || graphicFades.has(b);
   const less = ctx.settings().checkIn === "less";
-  const before = less && found.some(b => b.seconds < QUICK_SWITCH_SECONDS && b.recordingCuts?.length !== 2)
+  const before = less && found.some(b => needsReview(b) && b.recordingCuts?.length !== 2)
     ? beforeRequest(ctx, task, head) : undefined;
   const previous = before && new Set(measure(before).map(flashIdentity(before, makeTimeMap(before, head, project.settings.fps))));
   const identity = previous && flashIdentity(head);
   const kept = keptClosingIds(ctx, task);
-  const clips = new Map(head.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => [c.id, c] as const)));
   const occurrences = new Map<string, number>();
   for (const b of found) {
     // Number repeated source frames in the same order as pictureFindings, before filtering by scope or duration.
@@ -225,18 +243,18 @@ function briefPictureLeftovers(
     const n = (occurrences.get(baseId) ?? 0) + 1;
     occurrences.set(baseId, n);
     const id = n === 1 ? baseId : `${baseId}:${n}`;
-    if (kept.has(id) || b.seconds >= QUICK_SWITCH_SECONDS) continue;
+    if (kept.has(id) || !needsReview(b)) continue;
     if (!scope.some(r => b.from <= r.end && b.to >= r.start)) continue;
-    if (existingLeft.some(l => l.kind === "picture" && l.start <= b.to + 0.05 && l.end >= b.from - 0.05)) continue;
+    if (!graphicFades.has(b) && existingLeft.some(l => l.kind === "picture" && l.start <= b.to + 0.05 && l.end >= b.from - 0.05)) continue;
     // Two boundaries inside the recording can be ordinary screen activity. One can be the tail
     // of a scene exposed by a trim. Keep new edit boundaries and overlay gaps in the fallback.
     const sourceOnly = less && b.recordingCuts?.length === 2;
-    const what = sourceOnly ? `The recording itself changes twice in ${b.seconds.toFixed(2)} s`
+    const what = graphicFades.get(b) ?? (sourceOnly ? `The recording itself changes twice in ${b.seconds.toFixed(2)} s`
       : b.recordingCuts?.length
         ? `A scene flashes for ${b.seconds.toFixed(2)} s at a cut inside the clip`
         : b.throughFade
           ? (b.seconds <= 0.001 ? "A fade dips briefly through the shot beneath" : `A fade briefly reveals the shot beneath for ${b.seconds.toFixed(2)} s`)
-          : `A shot shows for only ${b.seconds.toFixed(2)} s before switching`;
+          : `A shot shows for only ${b.seconds.toFixed(2)} s before switching`);
     const target = sourceOnly || (identity && previous.has(identity(b))) ? leads : direct;
     target.push({ id, kind: "picture", start: seconds(b.from), end: seconds(b.to), what });
   }
@@ -273,7 +291,9 @@ function combinedClosingLeft(
   const auditItems = purpose === "review" ? fromAudit.filter(l => inScope(l.start) || inScope(l.end)) : fromAudit;
   const { direct: briefItems } = briefPictureLeftovers(ctx, task, project, head, scope, fromAudit);
   if (!briefItems.length) return auditItems;
-  return [...auditItems, ...briefItems].sort(byTime).slice(0, CLOSING_LEFTOVERS_MOST);
+  // Use the measured graphic names and gap in place of the closing check's generic brief-picture note.
+  const measuredIds = new Set(briefItems.map(l => l.id));
+  return [...auditItems.filter(l => !measuredIds.has(l.id)), ...briefItems].sort(byTime).slice(0, CLOSING_LEFTOVERS_MOST);
 }
 
 function roundedRange(range: { start: number; end: number }) {

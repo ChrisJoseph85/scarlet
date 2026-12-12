@@ -20,6 +20,7 @@ import {
   renderGraphic,
   renderPdfDocument,
   renderTimelineFrame,
+  type GraphicCoverage,
   type GraphicImageSample,
   type GraphicLegibilitySample,
   type ScarletCaptureMeta,
@@ -303,6 +304,22 @@ function defaultCheckTimes(duration: number, fps: number, extra: number[] = []) 
   const times = [0.15, 0.5, 0.85].map(f => duration * f).concat(extra);
   const frames = new Set(times.map(t => Math.round(t * fps)));
   return [...frames].sort((a, b) => a - b).map(n => n / fps);
+}
+
+/** Compare each end with the nearby settled beat, since a different beat may fill much more of the frame. */
+function overlayFadesAt(edge: GraphicCoverage | undefined, settled: GraphicCoverage | undefined, samples: GraphicCoverage[]) {
+  if (!edge) return false;
+  const others = samples.filter(c => Math.abs(c.time - edge.time) > 1e-3);
+  if (!edge.box) return others.some(c => c.box !== null);
+  const ref = settled ?? others.sort((a, b) => Math.abs(a.time - edge.time) - Math.abs(b.time - edge.time))[0];
+  if (!ref) return false;
+  // A translucent backdrop can fade independently while a solid card stays on screen throughout.
+  const solid = ref.opaqueShare ?? 0;
+  if (solid >= 0.005) return (edge.opaqueShare ?? 0) < solid * 0.45;
+  const visible = (c: GraphicCoverage) =>
+    c.alphaShare ?? c.opaqueShare ?? (c.box ? (c.box.right - c.box.left) * (c.box.bottom - c.box.top) : 0);
+  const level = visible(ref);
+  return level > 0.002 && visible(edge) < level * 0.55;
 }
 
 /** A long hold can put all three regular samples after the entrance and before the return.
@@ -1165,7 +1182,7 @@ function executePreparedGraphic(
         return base;
       }
 
-      // Measure whether the rendered graphic opaquely covers the full frame once settled, and whether its ends fade out.
+      // Measure whether the rendered graphic covers the full frame once settled, and whether either edge fades.
       const lastFrame = Math.max(0, duration - 1 / fps);
       // Even a completely opaque asset can leave the camera visible beside it when fitted.
       let fullFrame = coverage.some(c => (c.opaqueShare ?? 0) >= 0.85);
@@ -1180,41 +1197,27 @@ function executePreparedGraphic(
       const hasScriptExit = format !== "png" && typeof exitSlot?.sample === "number" && exitSlot.sample > 0;
       let fadesIn = false, fadesOut = hasScriptExit;
       if (format === "mov") {
-        // For overlays we compare the last frame against a settled moment shortly before any exit window, so a smaller
-        // final beat in a multi-beat graphic isn't mistaken for a fade-out.
-        const beforeEnd = duration > 2 / fps ? Math.max(0, Math.min(lastFrame - 1 / fps, duration - Math.min(0.85, duration * 0.25))) : undefined;
-        const needed = fullFrame
-          ? [0, lastFrame]
-          : [...(beforeEnd !== undefined ? [beforeEnd] : []), lastFrame];
+        const inset = Math.min(0.85, duration * 0.25);
+        const afterStart = Math.max(1 / fps, inset);
+        const beforeEnd = Math.min(lastFrame - 1 / fps, duration - inset);
+        const compareEdges = !fullFrame && duration > 2 / fps;
+        const needed = compareEdges ? [0, afterStart, beforeEnd, lastFrame] : [0, lastFrame];
         const missingEnds = needed.filter((t, i, arr) => !findSample(t) && arr.findIndex(x => Math.abs(x - t) <= 1e-3) === i);
         if (missingEnds.length) {
           const ends = await graphicCoverage(artifact, missingEnds, project.settings, { signal }).catch(() => []);
           sampled.push(...ends);
         }
-        const atEnd = findSample(lastFrame);
+        const atStart = findSample(0), atEnd = findSample(lastFrame);
         if (fullFrame) {
-          const atStart = findSample(0);
           fadesIn = atStart !== undefined && (atStart.opaqueShare ?? 0) < 0.5;
           fadesOut = fadesOut || (atEnd !== undefined && (atEnd.opaqueShare ?? 0) < 0.5);
-        } else if (atEnd !== undefined) {
-          const vis = (c: { alphaShare?: number; opaqueShare?: number; box: { left: number; top: number; right: number; bottom: number } | null }) =>
-            c.alphaShare ?? c.opaqueShare ?? (c.box ? (c.box.right - c.box.left) * (c.box.bottom - c.box.top) : 0);
-          const ref = (beforeEnd !== undefined ? findSample(beforeEnd) : undefined)
-            ?? sampled.filter(c => c.time < lastFrame - 1e-3).sort((a, b) => b.time - a.time)[0];
-          const refVis = ref ? vis(ref) : 0;
-          const refOpaque = ref?.opaqueShare ?? 0;
-          const endVis = vis(atEnd);
-          const endOpaque = atEnd.opaqueShare ?? 0;
-          const hadAnyContent = sampled.some(c => c.time < lastFrame - 1e-3 && (vis(c) > 0.002 || c.box !== null));
-          // When an overlay contains solid opaque content (such as a screenshot or card), only mark fadesOut when
-          // that solid content itself fades or clears — not if a translucent backdrop faded while the image stayed opaque.
-          const solidFaded = refOpaque >= 0.005
-            ? endOpaque < refOpaque * 0.45
-            : (refVis > 0.002 && endVis < refVis * 0.55);
-          fadesOut = fadesOut || (hadAnyContent && (atEnd.box === null || solidFaded));
+        } else {
+          fadesIn = overlayFadesAt(atStart, compareEdges ? findSample(afterStart) : undefined, sampled);
+          fadesOut = fadesOut || overlayFadesAt(atEnd, compareEdges ? findSample(beforeEnd) : undefined, sampled);
         }
       }
 
+      const opaqueShares = sampled.flatMap(c => c.opaqueShare === undefined ? [] : [c.opaqueShare]);
       const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
       const name = o.name ?? fromStyle?.graphic.name ?? "Graphic";
       const ext = `.${format}`;
@@ -1238,7 +1241,8 @@ function executePreparedGraphic(
         ...(scale !== 1 && { page: { width, height } }),
         ...(format === "png" && { duration }),
         ...(fullFrame && { fullFrame: true }),
-        ...(fullFrame && fadesIn && { fadesIn: true }),
+        ...(!fullFrame && opaqueShares.length > 0 && { opaqueShare: Math.max(...opaqueShares) }),
+        ...(fadesIn && { fadesIn: true }),
         ...(fadesOut && { fadesOut: true }),
       };
       const saved = ctx.db.transaction(() => {
