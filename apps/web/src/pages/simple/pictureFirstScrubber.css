@@ -16,10 +16,28 @@
   border-radius: inherit;
 }
 [data-workspace] .review-bar[data-basic] .review-bar-head::after {
-  top: 5px;
-  width: 8px;
-  height: 8px;
+  top: 9px;
+  translate: 0 -50%;
+  width: 10px;
+  height: auto;
+  aspect-ratio: 1;
   box-shadow: none;
+}
+[data-workspace] .review-bar[data-basic] .review-bar-slider[data-pressed] .review-bar-head::after {
+  box-shadow: 0 0 0 4px rgb(255 255 255 / 16%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Ease the grip only. Its position must always track the pointer immediately. */
+  [data-workspace] .review-bar[data-basic] .review-bar-head::after {
+    transition: width 180ms cubic-bezier(.22, .8, .3, 1), box-shadow 200ms ease-out;
+  }
+  [data-workspace] .review-bar[data-basic] .review-bar-slider:is(:hover, :focus-visible) .review-bar-head::after {
+    width: 12px;
+  }
+  [data-workspace] .review-bar[data-basic] .review-bar-slider[data-pressed] .review-bar-head::after {
+    width: 14px;
+    transition-duration: 120ms, 160ms;
+  }
 }
 [data-workspace] .review-bar[data-basic] .review-bar-cursor { top: 5px; }
 

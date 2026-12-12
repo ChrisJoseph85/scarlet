@@ -80,6 +80,17 @@ it("scrubs the whole video without review controls and follows the mapped video 
   expect(openEdit).not.toHaveBeenCalled();
 });
 
+it.each(["pointerup", "pointercancel", "lostpointercapture"])("keeps the grabber active until %s", async end => {
+  await render({ marks: undefined });
+  expect(slider().hasAttribute("data-pressed")).toBe(false);
+  await pointer("pointerdown", 200);
+  await pointer("pointermove", 1050);
+  await pointer("pointerup", 500, { pointerId: 2, isPrimary: false });
+  expect(slider().hasAttribute("data-pressed")).toBe(true);
+  await pointer(end, 1050);
+  expect(slider().hasAttribute("data-pressed")).toBe(false);
+});
+
 it("shows both rows without a label column and keeps B-roll after human approval", async () => {
   await render({ timeAt: t => t - 2, assetColor: "#89d2aa" });
   expect(host.textContent).not.toMatch(/To review|B-roll/);

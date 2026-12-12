@@ -227,7 +227,7 @@ export function ReviewBar({ duration, marks: reviewMarks, timeAt, onSeek, onSele
       <div ref={slider} className="review-bar-slider" role="slider" aria-label={basic ? "Full video scrubber" : "Review bar"} tabIndex={0}
         aria-description={basic ? "Use the arrow keys to seek through the whole video."
           : "Red dots show edits to review. The lower row shows B-roll and graphics. Use the arrow keys to seek and Enter to open an edit at the playhead."}
-        aria-valuemin={0} aria-valuemax={total} data-actionable={!!hover?.target?.open || undefined}
+        aria-valuemin={0} aria-valuemax={total} data-pressed={pressed || undefined} data-actionable={!!hover?.target?.open || undefined}
         onPointerLeave={clearHover}
         onPointerDown={e => {
           if (!e.isPrimary || e.button !== 0 || current.current) return;
