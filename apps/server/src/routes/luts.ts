@@ -7,7 +7,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { linkedDevices } from "../devices/links.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
-import { refuseHeadlessPath } from "../headless.js";
+import { requireLibraryPathAccess } from "./libraryAccess.js";
 import { deleteLut, importLut, listLuts, MAX_LUT_BYTES } from "../services/luts.js";
 import { jsonBody, multipartError } from "./util.js";
 
@@ -22,7 +22,7 @@ export function lutRoutes(ctx: Ctx) {
 
   r.post("/luts/import", async (c) => {
     if (c.req.header("content-type")?.startsWith("application/json")) {
-      refuseHeadlessPath(ctx);
+      requireLibraryPathAccess(c);
       const body = await jsonBody(c, ImportBody);
       const file = body.path, filename = basename(file);
       const info = isAbsolute(file) ? await stat(file).catch(() => null) : null;

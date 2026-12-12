@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { access, opendir, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, join, normalize, parse, relative, sep } from "node:path";
 import { requestText, type Task } from "@scarlet/shared";
@@ -44,8 +44,11 @@ export async function fileIdentity(path: string) {
   if (relative(path, canonical) !== "") throw forbidden("Choose the original file directly. Links and redirected folders cannot grant access.");
   const info = await stat(canonical).catch(() => undefined);
   if (!info?.isFile()) throw badRequest("invalid_media", "Choose a regular media file.");
-  const importId = fileImportId(JSON.stringify([canonical, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs]));
-  return { importId, info };
+  return { importId: fileVersion(canonical, info), info };
+}
+
+export function fileVersion(canonical: string, info: Stats) {
+  return fileImportId(JSON.stringify([canonical, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs]));
 }
 
 export function fileImportId(identity: string) {

@@ -17,7 +17,7 @@ import {
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
-import { refuseHeadlessPath } from "../headless.js";
+import { requireLibraryPathAccess } from "./libraryAccess.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { assertSelectedModelsAvailable } from "../services/modelValidation.js";
 import {
@@ -102,7 +102,7 @@ export function learnRoutes(ctx: Ctx) {
     const signal = AbortSignal.any([ctx.shutdown, c.req.raw.signal]);
 
     if (c.req.header("content-type")?.startsWith("application/json")) {
-      refuseHeadlessPath(ctx);
+      requireLibraryPathAccess(c);
       const body = await jsonBody(c, z.object({ path: z.string().min(1).max(4096) }).strict());
       if (!isAbsolute(body.path)) throw badRequest("bad_path", "Video path must be absolute.");
       const res = await addLearnVideoFromPath(ctx, learnId, body.path, signal);

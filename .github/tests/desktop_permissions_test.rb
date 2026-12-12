@@ -142,6 +142,25 @@ class DesktopPermissionsTest < Minitest::Test
     assert_equal false, watchdog.dig("jobs", "watch", "steps").first.dig("with", "persist-credentials")
   end
 
+  def test_winget_checks_the_publisher_without_sharing_its_token_with_repository_code
+    workflow = YAML.safe_load(File.read(File.expand_path("../workflows/winget.yml", __dir__)))
+    assert_equal({"contents" => "read"}, workflow.fetch("permissions"))
+    prepare, verify, submit = workflow.fetch("jobs").values_at("prepare", "verify", "submit")
+    [prepare, verify].each { |job| refute_includes job.to_s, "secrets." }
+    assert_includes submit.fetch("if"), "github.event_name == 'schedule'"
+    assert_includes submit.fetch("if"), "github.ref == 'refs/heads/main'"
+    assert_equal "release", submit.fetch("environment")
+    steps = submit.fetch("steps")
+    assert_equal [steps.first, steps.last], steps.select { |step| step.to_s.include?("secrets.") }
+    assert_includes steps.first.fetch("run"), "https://api.github.com/user"
+    check = steps.find { |step| step["id"] == "check" }
+    assert_equal "node .github/scripts/winget-submissions.mjs", check.fetch("run")
+    assert_equal "${{ github.token }}", check.dig("env", "GH_TOKEN")
+    assert_equal "${{ steps.publisher.outputs.id }}", check.dig("env", "PUBLISHER_ID")
+    assert_equal "steps.check.outputs.submit == 'true'", steps.last.fetch("if")
+    assert_includes steps.last.fetch("run"), "wingetcreate.exe submit"
+  end
+
   def test_the_weekly_price_refresh_runs_its_code_without_the_push_token
     prices = YAML.safe_load(File.read(File.expand_path("../workflows/model-prices.yml", __dir__)))
     refresh, propose = prices.fetch("jobs").values_at("refresh", "propose")

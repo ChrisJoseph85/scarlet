@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
-import { appendFile, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, open, realpath, readdir, readFile, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,7 +14,7 @@ import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
 import { ensureGraphics } from "../db.js";
-import { accessToken, editorToken } from "../auth.js";
+import { accessToken, editorToken, publishDesktopSession } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks, jsonRequest } from "./links.js";
@@ -757,7 +757,7 @@ it("saves transferred videos into the peer's default video folder and lets anoth
   const { project: firstProject } = await remote.createProject({ name: "Initial Transfer" });
   const uploadRes = await fetch(`${laptop.baseUrl}/api/devices/to/${studio.links.id}/api/projects/${firstProject.id}/media/import`, {
     method: "POST",
-    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
     body: JSON.stringify({ path: localClip, name: "Transferred_Clip.mp4" }),
   });
   expect(uploadRes.status).toBe(201);
@@ -2050,7 +2050,7 @@ it("forgets the last failed restart once another is asked, also while a manual c
 it("sends files to a project on another computer with progress, and pauses, resumes, cancels and survives a restart", async () => {
   const { studio, laptop, account } = await paired();
   const call = async (method: string, path = "", body?: unknown) => {
-    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, { method, headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, { method, headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
       ...(body !== undefined && { body: JSON.stringify(body) }) });
     return { status: res.status, ...(await res.json() as { sends: FileSend[] }) };
   };
@@ -2160,7 +2160,7 @@ it("keeps a file change detected while paused until the editor chooses Retry", a
     await truncate(file, picture.length);
     return inspect(...args);
   });
-  const { sends: [send] } = await sends.start(studio.links.id, project.id, [file]);
+  const { sends: [send] } = await sends.start(studio.links.id, project.id, [file], "editor");
   await vi.waitFor(() => expect(sends.list()[0]).toMatchObject({
     state: "paused", items: [{ state: "failed", error: expect.stringMatching(/changed while it was being sent/) }],
   }), { timeout: 5000 });
@@ -2178,7 +2178,7 @@ it("keeps a file change detected while paused until the editor chooses Retry", a
 it("stops sending a file that changes on its way and says why, then sends it again on Retry", async () => {
   const { studio, laptop } = await paired();
   const call = async (method: string, path = "", body?: unknown) => {
-    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, { method, headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, { method, headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
       ...(body !== undefined && { body: JSON.stringify(body) }) });
     return (await res.json() as { sends: FileSend[] }).sends;
   };
@@ -2224,7 +2224,7 @@ it("stops sending a file that changes on its way and says why, then sends it aga
 it("holds a request until the files chosen before it have arrived from the other computer, and counts them as part of it", async () => {
   const { studio, laptop } = await paired();
   const call = async (method: string, path = "", body?: unknown) => {
-    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, { method, headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, { method, headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
       ...(body !== undefined && { body: JSON.stringify(body) }) });
     return (await res.json() as { sends: FileSend[] }).sends;
   };
@@ -2458,7 +2458,7 @@ it("serves cached local preview thumbnails for visual items while a file send is
 
   const startRes = await fetch(laptop.baseUrl + "/api/devices/sends", {
     method: "POST",
-    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
     body: JSON.stringify({ destination: studio.links.id, projectId: project.id, sources: [video, still, audio, "https://example.com/clip.mp4"] }),
   });
   expect(startRes.status).toBe(202);
@@ -2629,7 +2629,7 @@ it("reuses existing raw videos on the destination during FileSends and direct re
   // 1. Mixed FileSends batch: existing video is reused locally; new file uploads normally.
   const startRes = await fetch(laptop.baseUrl + "/api/devices/sends", {
     method: "POST",
-    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
     body: JSON.stringify({ destination: studio.links.id, projectId: project.id, sources: [existingOnLaptop, brandNewOnLaptop] }),
   });
   expect(startRes.status).toBe(202);
@@ -2649,7 +2649,7 @@ it("reuses existing raw videos on the destination during FileSends and direct re
   const { project: project2 } = await studio.client.createProject({ name: "Direct Import Reuse" });
   const directRes = await fetch(`${laptop.baseUrl}/api/devices/to/${studio.links.id}/api/projects/${project2.id}/media/import`, {
     method: "POST",
-    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
     body: JSON.stringify({ path: existingOnLaptop, name: "2026-12-03 10-20-30.mp4" }),
   });
   expect(directRes.status).toBe(201);
@@ -2666,7 +2666,7 @@ it("reuses existing raw videos on the destination during FileSends and direct re
   const { project: project3 } = await studio.client.createProject({ name: "Legacy Peer Send" });
   await fetch(laptop.baseUrl + "/api/devices/sends", {
     method: "POST",
-    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
     body: JSON.stringify({ destination: studio.links.id, projectId: project3.id, sources: [existingOnLaptop] }),
   });
   await vi.waitFor(async () => {
@@ -3026,7 +3026,7 @@ it("resumes a transfer from the confirmed byte offset across sender restart, rec
   const call = async (method: string, path = "", body?: unknown) => {
     const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, {
       method,
-      headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
     return (await res.json() as { sends: FileSend[] }).sends;
@@ -3129,7 +3129,7 @@ it("cleans up staged partial uploads on cancel (even when receiver is offline), 
   const call = async (method: string, path = "", body?: unknown) => {
     const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, {
       method,
-      headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
     return (await res.json() as { sends: FileSend[] }).sends;
@@ -3218,7 +3218,7 @@ it("resets on tail mismatch, preserves completed staging if complete is interrup
   const call = async (method: string, path = "", body?: unknown) => {
     const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, {
       method,
-      headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
     return (await res.json() as { sends: FileSend[] }).sends;
@@ -3368,3 +3368,132 @@ it("returns starting with remembered peers without hanging GET /api/devices when
   expect(ready.state).toBe("on");
   expect(ready.peers).toMatchObject([{ name: "Mac Studio", online: true, status: "online" }]);
 });
+
+it("asks before an external transfer, scopes folder access to the destination, and honors revocation", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const { project: other } = await studio.client.createProject({ name: "Other" });
+  publishDesktopSession(laptop.ctx, laptop.links.localPort);
+  const { token } = JSON.parse(await readFile(join(laptop.root, "desktop-session.json"), "utf8")) as { token: string };
+  const folder = await realpath(laptop.root);
+  const file = join(folder, "Notes.txt");
+  await writeFile(file, "Fixture notes");
+  const request = (path: string, body?: unknown, auth = token, method = body ? "POST" : "GET") =>
+    fetch(laptop.baseUrl + "/api" + path, { method, headers: { authorization: "Bearer " + auth, "content-type": "application/json" },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+  const editor = editorToken(laptop.ctx);
+  const access = "/media-import-access";
+  const state = async () => await (await request(access, undefined, editor)).json() as { pending: { id: string }[]; grants: { id: string }[] };
+  const prompt = () => vi.waitFor(async () => {
+    const [item] = (await state()).pending;
+    expect(item).toBeDefined();
+    return item!;
+  }, { timeout: 3000, interval: 20 });
+  const answer = (id: string, decision: string) => request(access + "/requests/" + id, { decision }, editor);
+  const send = (path: string, id = project.id) => request(`/devices/to/${studio.links.id}/api/projects/${id}/attachments`, { path, name: "Alias.txt" });
+  const remote = "/devices/to/" + studio.links.id + "/api";
+  expect((await request(remote + "/storage/media")).status).toBe(403);
+  expect((await request(remote + "/storage/folder-videos/example/frame")).status).toBe(403);
+  expect((await request(remote + "/storage/media", undefined, editor)).status).toBe(200);
+  expect((await request(remote + "/projects/" + project.id + "/media/import", { folderVideoId: "example" })).status).toBe(403);
+  const first = send(file);
+  const pending = await prompt();
+  expect(pending).toMatchObject({ folder, files: ["Notes.txt"], projectName: "Interview", destination: "Mac Studio" });
+  expect((await request(access + "/requests/" + pending.id, { decision: "once" })).status).toBe(403);
+  await answer(pending.id, "once");
+  expect((await first).status).toBe(201);
+  expect((await state()).grants).toEqual([]);
+
+  const batch = request("/devices/sends", { destination: studio.links.id, projectId: project.id,
+    sources: [join(folder, "One.mp4"), join(folder, "Two.mp4")] });
+  const group = await prompt();
+  expect(group).toMatchObject({ files: ["One.mp4", "Two.mp4"] });
+  await answer(group.id, "deny");
+  expect((await batch).status).toBe(403);
+  expect(laptop.links.sends.list()).toEqual([]);
+
+  const grant = send(file);
+  await answer((await prompt()).id, "folder");
+  expect((await grant).status).toBe(201);
+  const [saved] = (await state()).grants;
+  expect(saved).toMatchObject({ folder, destination: "Mac Studio", projectId: project.id });
+  expect((await send(file)).status).toBe(201);
+  for (const separate of [() => send(file, other.id), () => send(join(folder, "sub", "file.txt"))]) {
+    const result = separate();
+    await answer((await prompt()).id, "deny");
+    expect((await result).status).toBe(403);
+  }
+  await request(access + "/grants/" + saved!.id, undefined, editor, "DELETE");
+  const revoked = send(file);
+  await answer((await prompt()).id, "deny");
+  expect((await revoked).status).toBe(403);
+  const media = request(`/devices/to/${studio.links.id}/api/projects/${project.id}/media/import`, { path: join(folder, "Clip.mp4") }, laptop.token);
+  await answer((await prompt()).id, "deny");
+  expect((await media).status).toBe(403);
+}, 30000);
+
+it("rechecks an approved file on queued reads, before completion and after unpairing", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Review" });
+  const file = join(await realpath(laptop.root), "Still.png");
+  const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await writeFile(file, picture);
+  const editor = editorToken(laptop.ctx);
+  const send = () => fetch(laptop.baseUrl + "/api/devices/sends", {
+    method: "POST", headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    body: JSON.stringify({ destination: studio.links.id, projectId: project.id, sources: [file] }), signal: AbortSignal.timeout(10000),
+  });
+  const decide = async () => {
+    const pending = send();
+    const route = laptop.baseUrl + "/api/media-import-access";
+    const headers = { authorization: "Bearer " + editor, "content-type": "application/json" };
+    const id = await vi.waitFor(async () => {
+      const data = await (await fetch(route, { headers })).json() as { pending: {id: string}[] };
+      expect(data.pending).toHaveLength(1);
+      return data.pending[0]!.id;
+    }, { timeout: 3000, interval: 20 });
+    const result = await fetch(route + "/requests/" + id, { headers, method: "POST", body: JSON.stringify({ decision: "folder" }) });
+    expect(result.status).toBe(200);
+    expect((await pending).status).toBe(202);
+  };
+  const { sends } = laptop.links;
+  const request = laptop.links.request.bind(laptop.links);
+  let action: "replace" | "revoke" | "allow" = "replace";
+  let completed = 0;
+  vi.spyOn(laptop.links, "request").mockImplementation(async (id, path, ...args) => {
+    const reply = await request(id, path, ...args);
+    if (path.endsWith("/open") && action === "replace") {
+      await rename(file, file + ".old");
+      await writeFile(file, picture);
+    }
+    if (path.includes("/chunk?") && action === "revoke") {
+      laptop.ctx.db.prepare("DELETE FROM transfer_grants").run();
+    }
+    if (path.endsWith("/complete")) completed++;
+    return reply;
+  });
+  await decide();
+  await vi.waitFor(() => expect(sends.list()[0]?.error).toMatch(/approved file changed/i), { timeout: 5000 });
+  sends.cancel(sends.list()[0]!.id);
+  action = "revoke";
+  expect((await send()).status).toBe(202);
+  await vi.waitFor(() => expect(sends.list()[0]?.error).toMatch(/revoked/i), { timeout: 5000 });
+  sends.cancel(sends.list()[0]!.id);
+  expect(completed).toBe(0);
+  expect((await studio.client.media(project.id)).media).toEqual([]);
+  action = "allow";
+  await decide();
+  await vi.waitFor(() => expect(sends.list()).toEqual([]), { timeout: 10000 });
+  expect((await studio.client.media(project.id)).media.map(m => m.name)).toEqual(["Still.png"]);
+  expect(completed).toBe(1);
+  // Jobs from before the permission change carry no record of who chose the file.
+  const legacy = { id: crypto.randomUUID(), projectId: project.id, destination: studio.links.id, paused: false,
+    items: [{ source: file, importId: crypto.randomUUID(), size: picture.length }] };
+  laptop.ctx.db.prepare("INSERT INTO linked_sends(id,job) VALUES(?,?)").run(legacy.id, JSON.stringify(legacy));
+  sends.recover();
+  await vi.waitFor(() => expect(sends.list()[0]?.error).toMatch(/choose this file again/i));
+  expect(sends.itemSource(legacy.id, 0)).toBeUndefined();
+  sends.cancel(legacy.id);
+  await laptop.links.remove(studio.links.id, true);
+  expect(laptop.ctx.db.prepare("SELECT 1 FROM transfer_grants").all()).toEqual([]);
+}, 30000);

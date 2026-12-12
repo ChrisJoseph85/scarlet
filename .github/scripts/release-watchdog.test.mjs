@@ -4,6 +4,7 @@ import { checkLatestMainDesktopRun, handleDesktopWorkflowRun, WATCHDOG_MARKER, W
 
 const headSha = "a".repeat(40);
 const newerSha = "b".repeat(40);
+const bot = { id: 41898282, login: "github-actions[bot]" };
 
 function makeFixture({ mainSha = headSha, runs = [], jobs = [], issues = [], latestRelease = null } = {}) {
   const calls = [];
@@ -28,7 +29,7 @@ function makeFixture({ mainSha = headSha, runs = [], jobs = [], issues = [], lat
       return new Response(null, { status: 201 });
     }
     if (method === "POST" && route === "/issues") {
-      const created = { number: 501, state: "open", ...parsed };
+      const created = { number: 501, state: "open", user: bot, ...parsed };
       state.issues.push(created);
       return Response.json(created, { status: 201 });
     }
@@ -137,7 +138,7 @@ test("opens a single watchdog issue after attempt 2 still fails, and updates it 
 
 test("closes the open watchdog issue when a Desktop run succeeds on main", async () => {
   const fx = makeFixture({
-    issues: [{ number: 501, state: "open", title: WATCHDOG_TITLE, body: `${WATCHDOG_MARKER}\nold alert` }],
+    issues: [{ number: 501, state: "open", user: bot, title: WATCHDOG_TITLE, body: `${WATCHDOG_MARKER}\nold alert` }],
     latestRelease: { tag_name: "v0.1.880", html_url: "https://github.com/Forward-Future/scarlet/releases/tag/v0.1.880" },
   });
   const result = await fx.run({
@@ -152,6 +153,27 @@ test("closes the open watchdog issue when a Desktop run succeeds on main", async
   });
   assert.deepEqual(result, { action: "closed-issue", issueNumber: 501 });
   assert.equal(fx.state.issues[0].state, "closed");
+});
+
+test("only the workflow bot's own issue can receive a failure or a recovery", async () => {
+  const alert = { state: "open", title: WATCHDOG_TITLE, body: WATCHDOG_MARKER };
+  const others = [
+    { ...alert, number: 20, user: { ...bot, id: 123 } },
+    { ...alert, number: 21, user: null },
+    { ...alert, number: 22, user: bot, pull_request: {} },
+    { ...alert, number: 23, user: bot, body: "Another automated issue" },
+  ];
+  const failure = { id: 42, run_attempt: 2, event: "push", head_branch: "main", head_sha: headSha,
+    conclusion: "failure", html_url: "https://github.com/Forward-Future/scarlet/actions/runs/42" };
+  const recovery = { ...failure, conclusion: "success" };
+  const fx = makeFixture({ issues: others });
+  assert.deepEqual(await fx.run(recovery), { action: "noop", reason: "healthy" });
+  assert.deepEqual(await fx.run(failure), { action: "opened-issue", issueNumber: 501 });
+  assert.deepEqual(await fx.run(failure), { action: "updated-issue", issueNumber: 501 });
+  assert.deepEqual(await fx.run(recovery), { action: "closed-issue", issueNumber: 501 });
+  assert.deepEqual(fx.state.issues.slice(0, others.length), others);
+  assert.deepEqual(fx.calls.filter(call => call.method !== "GET").map(call => call.route),
+    ["/issues", "/issues/501", "/issues/501/comments", "/issues/501"]);
 });
 
 test("scheduled check skips an in-progress run and opens an issue if attempt 2 failed", async () => {

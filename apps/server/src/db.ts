@@ -216,6 +216,11 @@ function initializeDb(db: Db, log: (line: string) => void) {
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     folder TEXT NOT NULL, UNIQUE(project_id, folder)
   ) WITHOUT ROWID;`);
+  // A remote project has no local project row. Its grants never authorize ordinary imports or other peers.
+  db.exec(`CREATE TABLE IF NOT EXISTS transfer_grants (
+    id TEXT PRIMARY KEY, pairing TEXT NOT NULL, destination TEXT NOT NULL, project_id TEXT NOT NULL,
+    project_name TEXT NOT NULL, folder TEXT NOT NULL, UNIQUE(pairing, project_id, folder)
+  ) WITHOUT ROWID;`);
   // A watch permits only automatic additions to this project. It grants no external client folder access.
   db.exec(`CREATE TABLE IF NOT EXISTS watched_folders (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

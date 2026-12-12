@@ -197,6 +197,16 @@ export class DeviceLinks {
     if (!linkColumns.some(c => c.name === "stay_awake")) db.exec("ALTER TABLE device_link ADD COLUMN stay_awake INTEGER NOT NULL DEFAULT 1");
     ensureColumn(db, "device_link", "kind", "ALTER TABLE device_link ADD COLUMN kind TEXT");
     ensureColumn(db, "device_peers", "requires_approval", "ALTER TABLE device_peers ADD COLUMN requires_approval INTEGER NOT NULL DEFAULT 0");
+    // A new pairing, including reapproving the same computer, needs fresh file permissions.
+    ensureColumn(db, "device_peers", "transfer_key", "ALTER TABLE device_peers ADD COLUMN transfer_key TEXT");
+    db.exec(`CREATE TRIGGER IF NOT EXISTS forget_transfer_access AFTER UPDATE OF removed ON device_peers
+      WHEN NEW.removed <> 0 AND OLD.transfer_key IS NOT NULL BEGIN
+        DELETE FROM transfer_grants WHERE pairing = OLD.transfer_key;
+        UPDATE device_peers SET transfer_key = NULL WHERE id = OLD.id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS clear_transfer_access AFTER DELETE ON device_peers BEGIN
+        DELETE FROM transfer_grants WHERE pairing = OLD.transfer_key;
+      END;`);
     ensureColumn(db, "device_peers", "kind", "ALTER TABLE device_peers ADD COLUMN kind TEXT");
     ensureColumn(db, "device_peers", "installed_version", "ALTER TABLE device_peers ADD COLUMN installed_version TEXT");
     ensureColumn(db, "device_peers", "update_request", "ALTER TABLE device_peers ADD COLUMN update_request TEXT");
@@ -1033,6 +1043,18 @@ export class DeviceLinks {
     // A slow reply from one computer can outlive the removal of another.
     const visible = new Set(this.rows().map(row => row.id));
     return results.filter(result => visible.has(result.id));
+  }
+
+  async transferDestination(id: string, projectId: string) {
+    const row = this.signedIn() && this.rows().find(peer => peer.id === id);
+    if (!row) throw notFound("Linked computer");
+    const pairing = this.ctx.db.prepare(`UPDATE device_peers SET transfer_key=coalesce(transfer_key, ?)
+      WHERE id=? AND node=? AND removed=0 RETURNING transfer_key AS key`).get(randomUUID(), id, row.node) as { key: string } | undefined;
+    if (!pairing) throw notFound("Linked computer");
+    const catalog = await this.catalogForRow(row);
+    const project = catalog.projects.find(p => p.id === projectId);
+    if (!project) throw notFound("Linked project");
+    return { pairing: pairing.key, destination: row.name, projectName: project.name, projectId };
   }
 
   private async catalogForRow(row: PeerRow, options?: { allowStale?: boolean }): Promise<DeviceProjects> {

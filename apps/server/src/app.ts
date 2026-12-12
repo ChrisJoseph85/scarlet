@@ -379,11 +379,12 @@ export function createApp(options: ServerOptions): ScarletApp {
     if (feature) ctx.telemetry.record("feature.used", { feature });
   });
 
-  api.route("/devices", deviceRoutes(ctx));
+  const mediaAccess = mediaImportAccessRoutes(ctx);
+  api.route("/devices", deviceRoutes(ctx, mediaAccess));
   api.route("/", authRoutes());
   api.route("/", projectRoutes(ctx));
   api.route("/", timelineRoutes(ctx));
-  api.route("/", mediaImportAccessRoutes(ctx));
+  api.route("/", mediaAccess.routes);
   api.route("/", watchedFolderRoutes(ctx));
   api.route("/", mediaRoutes(ctx));
   api.route("/", perceptionRoutes(ctx));

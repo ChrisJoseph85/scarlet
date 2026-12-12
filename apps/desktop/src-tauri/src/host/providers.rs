@@ -538,21 +538,9 @@ impl HostRuntime {
 // A run
 // ---------------------------------------------------------------------------
 
-/// Custom headers may include secrets. Keep them in the child environment, off the --settings command line.
-fn openrouter_headers(env: &HashMap<String, String>) -> String {
-    let existing = env.get("ANTHROPIC_CUSTOM_HEADERS")
-        .or_else(|| env.iter().find(|(key, _)| key.eq_ignore_ascii_case("ANTHROPIC_CUSTOM_HEADERS")).map(|(_, value)| value));
-    let mut headers = String::new();
-    for line in existing.into_iter().flat_map(|value| value.lines()) {
-        let name = line.split_once(':').map_or("", |(key, _)| key.trim());
-        if line.trim().is_empty() || ["HTTP-Referer", "X-Title", "X-OpenRouter-Title"].iter().any(|key| name.eq_ignore_ascii_case(key)) {
-            continue;
-        }
-        headers.push_str(line);
-        headers.push('\n');
-    }
-    headers.push_str(&format!("HTTP-Referer: {OPENROUTER_REFERER}\nX-Title: {OPENROUTER_TITLE}"));
-    headers
+/// Inherited headers may contain secrets. Only Scarlet's public attribution belongs on a provider run.
+fn provider_headers(agent: &str) -> Option<String> {
+    (agent == "openrouter").then(|| format!("HTTP-Referer: {OPENROUTER_REFERER}\nX-Title: {OPENROUTER_TITLE}"))
 }
 
 /// Claude Code's environment for a run on `agent`: pointed at the provider, with its token and the chosen model for
@@ -577,10 +565,9 @@ pub fn run_env(agent: &str, model: Option<&str>, env: &HashMap<String, String>) 
     let mut out = env.clone();
     env_remove_ci(&mut out, &ELSEWHERE);
     env_remove_ci(&mut out, &MODEL_VARS);
-    env_remove_ci(&mut out, &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", KEY_SAVED, CUSTOM_KEY]);
-    if agent == "openrouter" {
-        env_remove_ci(&mut out, &["ANTHROPIC_CUSTOM_HEADERS"]);
-        out.insert("ANTHROPIC_CUSTOM_HEADERS".into(), openrouter_headers(env));
+    env_remove_ci(&mut out, &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "OPENROUTER_API_KEY", KEY_SAVED, CUSTOM_KEY]);
+    if let Some(headers) = provider_headers(agent) {
+        out.insert("ANTHROPIC_CUSTOM_HEADERS".into(), headers);
     }
     out.insert("ANTHROPIC_BASE_URL".into(), base);
     out.insert("ANTHROPIC_AUTH_TOKEN".into(), token);
@@ -615,7 +602,10 @@ pub fn settings_env(agent: &str, env: &HashMap<String, String>) -> Option<BTreeM
     if !is_extra_provider(agent) {
         return None;
     }
-    Some(SETTINGS_VARS.iter().filter_map(|k| env.get(*k).map(|v| (k.to_string(), v.clone()))).collect())
+    let mut settings: BTreeMap<_, _> = SETTINGS_VARS.iter().filter_map(|k| env.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
+    // Override headers in the user's Claude settings too, without ever copying a header from the environment.
+    settings.insert("ANTHROPIC_CUSTOM_HEADERS".into(), provider_headers(agent).unwrap_or_default());
+    Some(settings)
 }
 
 // ---------------------------------------------------------------------------
@@ -1223,9 +1213,9 @@ mod tests {
         assert_eq!((routed["ANTHROPIC_BASE_URL"].as_str(), routed["ANTHROPIC_AUTH_TOKEN"].as_str()), ("https://openrouter.ai/api", "sk-or-secret"));
         assert_eq!(routed["ANTHROPIC_CUSTOM_HEADERS"], "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet");
         let routed_settings = settings_env("openrouter", &routed).unwrap();
-        assert!(!routed_settings.contains_key("ANTHROPIC_CUSTOM_HEADERS"));
+        assert_eq!(routed_settings["ANTHROPIC_CUSTOM_HEADERS"], routed["ANTHROPIC_CUSTOM_HEADERS"]);
         assert!(!run.contains_key("ANTHROPIC_CUSTOM_HEADERS"));
-        assert!(!settings_env("ollama", &run).unwrap().contains_key("ANTHROPIC_CUSTOM_HEADERS"));
+        assert_eq!(settings_env("ollama", &run).unwrap()["ANTHROPIC_CUSTOM_HEADERS"], "");
         assert!(!routed.contains_key("OPENROUTER_API_KEY"));
         // Without a key or a model there is no run.
         assert_eq!(run_env("openrouter", Some("x/y"), &HashMap::new()).unwrap_err(), NO_OPENROUTER_KEY);
@@ -1234,14 +1224,23 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_preserves_unrelated_headers_off_the_command_line() {
-        let headers = "X-Workspace: private:123\r\nhttp-REFERER: old\r\nX-Title: Other\nX-OpenRouter-Title: Old\nX-Extra: yes";
-        let base = env(&[("OPENROUTER_API_KEY", "sk-or-key"), ("Anthropic_Custom_Headers", headers)]);
-        let routed = run_env("openrouter", Some("m"), &base).unwrap();
-        assert!(!routed.contains_key("Anthropic_Custom_Headers"));
-        assert_eq!(routed["ANTHROPIC_CUSTOM_HEADERS"], "X-Workspace: private:123\nX-Extra: yes\nHTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet");
-        assert!(!settings_env("openrouter", &routed).unwrap().contains_key("ANTHROPIC_CUSTOM_HEADERS"));
-        assert_eq!(run_env("ollama", Some("m"), &base).unwrap()["Anthropic_Custom_Headers"], headers);
+    fn switching_providers_never_carries_over_custom_headers() {
+        let headers = "Authorization: Bearer dummy\r\nX-Workspace: private:123\nX-Title: Other";
+        let base = env(&[
+            ("OPENROUTER_API_KEY", "sk-or-key"), (CUSTOM_URL, "https://gateway.example"),
+            ("ANTHROPIC_CUSTOM_HEADERS", headers), ("Anthropic_Custom_Headers", "X-Proxy-Key: dummy"),
+        ]);
+        for agent in ["ollama", "lmstudio", "custom", "openrouter"] {
+            let run = run_env(agent, Some("m"), &base).unwrap();
+            let expected = (agent == "openrouter").then_some("HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet");
+            assert!(!run.contains_key("Anthropic_Custom_Headers"), "{agent}");
+            assert_eq!(run.get("ANTHROPIC_CUSTOM_HEADERS").map(String::as_str), expected, "{agent}");
+            let settings = settings_env(agent, &run).unwrap();
+            assert_eq!(settings["ANTHROPIC_CUSTOM_HEADERS"], expected.unwrap_or_default(), "{agent}");
+            assert!(!run.values().chain(settings.values()).any(|v| v.contains("dummy")), "{agent}");
+        }
+        assert_eq!(cli_env(&base)["ANTHROPIC_CUSTOM_HEADERS"], headers);
+        assert!(settings_env("claude", &base).is_none());
     }
 
     #[test]

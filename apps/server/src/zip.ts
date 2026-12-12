@@ -11,7 +11,13 @@ export interface ZipEntry { name: string; size: number; crc: number; sha256: str
 
 const MAX_BYTES = 0xffffffff;
 const MAX_ENTRIES = 0xffff;
+// Media streams independently. The directory of names and offsets is held in memory in both directions.
+const MAX_DIRECTORY_BYTES = 32 * 1024 * 1024;
 const notKit = () => badRequest("not_a_kit", "That file isn’t a kit Scarlet can read.");
+
+function checkDirectorySize(size: number) {
+  if (size > MAX_DIRECTORY_BYTES) throw new HttpError(413, "kit_too_large", "The kit’s file list is too large. Split the kit into smaller parts.");
+}
 
 export function textEntry(name: string, text: string): ZipEntry {
   const data = Buffer.from(text);
@@ -36,11 +42,14 @@ export async function fileEntry(name: string, file: string): Promise<ZipEntry> {
 export function checkZipFits(entries: readonly ZipEntry[]): void {
   if (entries.length >= MAX_ENTRIES) throw new HttpError(413, "kit_too_large", "A kit can hold up to 65,534 files. Leave out some of the styles.");
   // Each file's local header, name and bytes, its line in the list, then the end record.
-  let total = 22;
+  let total = 22, directoryBytes = 0;
   for (const entry of entries) {
     const name = Buffer.byteLength(entry.name);
+    if (name > 0xffff) throw new HttpError(413, "kit_too_large", "A file name in this kit is too long.");
+    directoryBytes += 46 + name;
     total += 30 + name + (entry.packed?.length ?? entry.size) + 46 + name;
   }
+  checkDirectorySize(directoryBytes);
   if (total > MAX_BYTES || entries.some(entry => entry.size > MAX_BYTES)) throw new HttpError(413, "kit_too_large", "A kit can be up to 4 GB. Leave out some of the larger files.");
 }
 
@@ -111,13 +120,17 @@ export async function openZip(file: string): Promise<OpenZip> {
     const at = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
     if (at < 0 || at + 22 > tail.length) throw notKit();
     const count = tail.readUInt16LE(at + 10);
-    const list = await bytes(tail.readUInt32LE(at + 16), tail.readUInt32LE(at + 12));
+    const directoryBytes = tail.readUInt32LE(at + 12);
+    checkDirectorySize(directoryBytes);
+    const list = await bytes(tail.readUInt32LE(at + 16), directoryBytes);
     const entries = new Map<string, { method: number; packed: number; offset: number }>();
     for (let i = 0, p = 0; i < count; i++) {
       if (p + 46 > list.length || list.readUInt32LE(p) !== 0x02014b50) throw notKit();
       const nameEnd = p + 46 + list.readUInt16LE(p + 28);
+      const next = nameEnd + list.readUInt16LE(p + 30) + list.readUInt16LE(p + 32);
+      if (next > list.length) throw notKit();
       entries.set(list.toString("utf8", p + 46, nameEnd), { method: list.readUInt16LE(p + 10), packed: list.readUInt32LE(p + 20), offset: list.readUInt32LE(p + 42) });
-      p = nameEnd + list.readUInt16LE(p + 30) + list.readUInt16LE(p + 32);
+      p = next;
     }
     const stream = async (name: string, max: number) => {
       const entry = entries.get(name);

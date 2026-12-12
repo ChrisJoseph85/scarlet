@@ -21,7 +21,7 @@ import { fileInDirectoryAsync, resolveLutFile, resolveMediaFileAsync } from "@sc
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
-import { refuseHeadlessPath } from "../headless.js";
+import { requireLibraryPathAccess } from "./libraryAccess.js";
 import { contentTypeFor, serveOriginal } from "../files.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { findAttachment, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, mimeFor } from "../services/graphics.js";
@@ -94,7 +94,7 @@ export function styleGuideRoutes(ctx: Ctx) {
     let styleGuideId = queryStyleGuideId;
 
     if (c.req.header("content-type")?.startsWith("application/json")) {
-      refuseHeadlessPath(ctx);
+      requireLibraryPathAccess(c);
       const body = await jsonBody(c, z.object({
         path: z.string().min(1).max(4096),
         styleGuideId: z.string().min(1).max(120).optional(),
@@ -391,7 +391,7 @@ export function styleGuideRoutes(ctx: Ctx) {
         z.object({ projectId: z.string().min(1), attachmentId: z.string().min(1).max(128) }),
         z.object({ projectId: z.string().min(1), lutFile: z.string().min(1).max(4096) }),
       ]));
-      if (c.var.standalone && "path" in body) throw forbidden("Use media_import first, then attach the project media by ID.");
+      if ("path" in body) requireLibraryPathAccess(c);
       let attachmentPath: string | undefined;
       if ("attachmentId" in body) {
         const project = requireProjectHeader(ctx, body.projectId);
@@ -530,6 +530,7 @@ export function styleGuideRoutes(ctx: Ctx) {
 
     if (c.req.header("content-type")?.startsWith("application/json")) {
       const body = await jsonBody(c, SetStyleGuidePreviewBackdropRequest);
+      if (body.path !== undefined) requireLibraryPathAccess(c);
       const styleGuide = await setStyleGuidePreviewBackdrop(ctx, c.var.user, id, { kind: "request", body }, { signal });
       return c.json({ styleGuide });
     }

@@ -357,7 +357,7 @@ describe("running through a provider", () => {
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
       ANTHROPIC_CUSTOM_HEADERS: "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet",
     });
-    // The token and any custom headers stay off the command line.
+    // The token stays off the command line. Only Scarlet's public headers override the user's settings.
     expect("settingsEnv" in built && built.settingsEnv).toEqual({
       ANTHROPIC_BASE_URL: "https://openrouter.ai/api",
       ANTHROPIC_API_KEY: "",
@@ -369,11 +369,12 @@ describe("running through a provider", () => {
       CLAUDE_CODE_SUBAGENT_MODEL: "anthropic/claude-sonnet-4",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
+      ANTHROPIC_CUSTOM_HEADERS: "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet",
     });
     const local = providerRunEnv("ollama", "qwen3:8b", base, providers);
     expect("env" in local && local.env).toMatchObject({ ANTHROPIC_BASE_URL: OLLAMA, ANTHROPIC_AUTH_TOKEN: "ollama", ANTHROPIC_API_KEY: "" });
     expect("env" in local && local.env).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
-    expect("settingsEnv" in local && local.settingsEnv).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
+    expect("settingsEnv" in local && local.settingsEnv.ANTHROPIC_CUSTOM_HEADERS).toBe("");
     const studio = providerRunEnv("lmstudio", "qwen/qwen3-8b", base, providers);
     expect("env" in studio && studio.env).toMatchObject({ ANTHROPIC_BASE_URL: LMSTUDIO, ANTHROPIC_AUTH_TOKEN: "lmstudio" });
     expect("env" in studio && studio.env).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
@@ -389,16 +390,19 @@ describe("running through a provider", () => {
     expect("env" in keyless && keyless.env).toMatchObject({ ANTHROPIC_BASE_URL: CUSTOM, ANTHROPIC_AUTH_TOKEN: "custom" });
   });
 
-  it("preserves unrelated OpenRouter headers only in the child environment", () => {
-    const headers = "X-Workspace: private:123\r\nhttp-REFERER: old\r\nX-Title: Other\nX-OpenRouter-Title: Old\nX-Extra: yes";
-    const inherited = { ...base, Anthropic_Custom_Headers: headers };
-    const built = providerRunEnv("openrouter", "m", inherited, providers);
+  it.each(["ollama", "lmstudio", "custom", "openrouter"] as const)("isolates %s from the original provider's headers", (agent) => {
+    const inherited = {
+      ...base,
+      ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer dummy\r\nX-Workspace: private:123\nX-Title: Other",
+      Anthropic_Custom_Headers: "X-Proxy-Key: dummy",
+    };
+    const built = providerRunEnv(agent, "m", inherited, { ...providers, custom: { url: CUSTOM, disabled: false } });
     if (!("env" in built)) throw new Error(built.error);
+    const expected = agent === "openrouter" ? "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet" : undefined;
     expect(built.env).not.toHaveProperty("Anthropic_Custom_Headers");
-    expect(built.env.ANTHROPIC_CUSTOM_HEADERS).toBe("X-Workspace: private:123\nX-Extra: yes\nHTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet");
-    expect(built.settingsEnv).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
-    const local = providerRunEnv("ollama", "m", inherited, providers);
-    expect("env" in local && local.env.Anthropic_Custom_Headers).toBe(headers);
+    expect(built.env.ANTHROPIC_CUSTOM_HEADERS).toBe(expected);
+    expect(built.settingsEnv.ANTHROPIC_CUSTOM_HEADERS).toBe(expected ?? "");
+    expect(JSON.stringify(built)).not.toContain("dummy");
   });
 
   it("says what is missing: a model, or OpenRouter's key", () => {
@@ -447,10 +451,11 @@ echo '{"type":"result","subtype":"success","result":"Done."}'
     const bin = join(dir, "claude");
     await writeFile(bin, `#!/bin/sh\nenv > "${dir}/env"\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > /dev/null\necho '{"type":"result","subtype":"success","result":"Done."}'\n`);
     await chmod(bin, 0o755);
-    const result = await runAgent({
+    const opts: RunAgentOptions = {
       agent: "ollama", model: "qwen3:8b", effort: "high", fast: true, serviceTier: "fast", systemPrompt: "SYS", instruction: "x", cwd: dir, bin,
-      mcp: { command: "node", args: [], env: {} }, onEvent: () => {}, env: { ...base, PATH: process.env.PATH }, providers: { ollama: { url: "http://box:11434" } },
-    });
+      mcp: { command: "node", args: [], env: {} }, onEvent: () => {}, env: { ...base, PATH: process.env.PATH, ANTHROPIC_CUSTOM_HEADERS: "X-Proxy-Key: dummy" }, providers: { ollama: { url: "http://box:11434" } },
+    };
+    const result = await runAgent(opts);
     expect(result).toMatchObject({ ok: true, summary: "Done." });
     const env = Object.fromEntries((await readFile(join(dir, "env"), "utf8")).trim().split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
     expect(env).toMatchObject({ ANTHROPIC_BASE_URL: "http://box:11434", ANTHROPIC_AUTH_TOKEN: "ollama", ANTHROPIC_API_KEY: "", ANTHROPIC_MODEL: "qwen3:8b", CLAUDE_CODE_SUBAGENT_MODEL: "qwen3:8b" });
@@ -463,6 +468,10 @@ echo '{"type":"result","subtype":"success","result":"Done."}'
     expect(settings.fastMode).toBeUndefined();
     expect(settings.env).toMatchObject({ ANTHROPIC_BASE_URL: "http://box:11434", ANTHROPIC_API_KEY: "", ANTHROPIC_MODEL: "qwen3:8b", CLAUDE_CODE_ATTRIBUTION_HEADER: "0" });
     expect(settings.env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+    expect(env).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
+    expect(settings.env?.ANTHROPIC_CUSTOM_HEADERS).toBe("");
+    expect(await runAgent({ ...opts, agent: "claude" })).toMatchObject({ ok: true });
+    expect(await readFile(join(dir, "env"), "utf8")).toContain("ANTHROPIC_CUSTOM_HEADERS=X-Proxy-Key: dummy");
   });
 
   it("keeps OpenRouter's key off the command line, and plain Claude runs without a settings env", () => {

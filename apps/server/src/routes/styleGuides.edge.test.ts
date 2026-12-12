@@ -33,6 +33,8 @@ afterEach(async () => {
 });
 
 const auth = () => ({ Authorization: `Bearer ${accessToken(workspace.ctx)}` });
+const importFromDisk = (route: string, body: { path: string; styleGuideId?: string }) =>
+  api("POST", route, body, { Authorization: "Bearer " + editorToken(workspace.ctx) });
 function api(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>) {
   return workspace.app.request("/api" + path, {
     method,
@@ -62,29 +64,29 @@ describe("importing a style definition file", () => {
   it("reads a definition from a path on this machine, creating a guide or updating the one named", async () => {
     const file = join(directory, "Studio Kit.style.json");
     writeFileSync(file, JSON.stringify({ description: "From disk", transitions: [{ name: "Push", type: "push" }] }));
-    const created = await api("POST", "/style-guides/import-file", { path: file });
+    const created = await importFromDisk("/style-guides/import-file", { path: file });
     expect(created.status).toBe(201);
     const { styleGuide } = await created.json() as { styleGuide: StyleGuideRecord };
     expect(styleGuide).toMatchObject({ name: "studio-kit", description: "From disk", source: "import" });
 
     writeFileSync(file, JSON.stringify({ description: "Updated from disk" }));
-    const updated = await api("POST", "/style-guides/import-file", { path: file, styleGuideId: styleGuide.id });
+    const updated = await importFromDisk("/style-guides/import-file", { path: file, styleGuideId: styleGuide.id });
     expect(updated.status).toBe(200);
     expect(await updated.json()).toMatchObject({ imported: true, styleGuide: { id: styleGuide.id, description: "Updated from disk" } });
 
     // The query names the guide too.
-    const byQuery = await api("POST", `/style-guides/import-file?styleGuideId=${styleGuide.id}`, { path: file });
+    const byQuery = await importFromDisk(`/style-guides/import-file?styleGuideId=${styleGuide.id}`, { path: file });
     expect(byQuery.status).toBe(200);
   });
 
   it("refuses a relative, missing or folder path, and leaves an oversized file to Scarlet", async () => {
-    expect((await api("POST", "/style-guides/import-file", { path: "relative.json" })).status).toBe(404);
-    expect((await api("POST", "/style-guides/import-file", { path: join(directory, "missing.json") })).status).toBe(404);
-    expect((await api("POST", "/style-guides/import-file", { path: directory })).status).toBe(404);
+    expect((await importFromDisk("/style-guides/import-file", { path: "relative.json" })).status).toBe(404);
+    expect((await importFromDisk("/style-guides/import-file", { path: join(directory, "missing.json") })).status).toBe(404);
+    expect((await importFromDisk("/style-guides/import-file", { path: directory })).status).toBe(404);
     const big = join(directory, "big.json");
     writeFileSync(big, "");
     truncateSync(big, 5 * 1024 * 1024 + 1);
-    const res = await api("POST", "/style-guides/import-file", { path: big });
+    const res = await importFromDisk("/style-guides/import-file", { path: big });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ imported: false });
   });
@@ -312,12 +314,12 @@ describe("style guide files over HTTP", () => {
 
   it("refuses a relative, missing or oversized path and an upload declared too large", async () => {
     const guide = await createGuide({ name: "file-limits" });
-    expect((await api("POST", `/style-guides/${guide.id}/assets`, { path: "logo.png" })).status).toBe(404);
-    expect((await api("POST", `/style-guides/${guide.id}/assets`, { path: join(directory, "nope.png") })).status).toBe(404);
+    expect((await importFromDisk(`/style-guides/${guide.id}/assets`, { path: "logo.png" })).status).toBe(404);
+    expect((await importFromDisk(`/style-guides/${guide.id}/assets`, { path: join(directory, "nope.png") })).status).toBe(404);
     const big = join(directory, "big.mov");
     writeFileSync(big, "");
     truncateSync(big, MAX_ATTACHMENT_BYTES + 1);
-    const oversized = await api("POST", `/style-guides/${guide.id}/assets`, { path: big });
+    const oversized = await importFromDisk(`/style-guides/${guide.id}/assets`, { path: big });
     expect(oversized.status).toBe(413);
     expect(await errorCode(oversized)).toBe("attachment_too_large");
 

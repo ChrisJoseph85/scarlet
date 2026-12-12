@@ -4,7 +4,8 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { download, manifests, needsUpdate, stablePackage, writeManifests } from "./winget.mjs";
+import { download, manifests, stablePackage, writeManifests } from "./winget.mjs";
+import { needsUpdate } from "./winget-submissions.mjs";
 
 const home = "https://github.com/Forward-Future/scarlet";
 const version = "0.1.200";
@@ -92,7 +93,53 @@ test("scheduled updates need an accepted package, a newer stable version and no 
   assert.equal(await check(["0.1.19", "0.1.199"]), true);
   assert.equal(await check(["0.1.199", version]), false);
   assert.equal(await check(["0.1.1000"]), false);
-  assert.equal(await check(["0.1.19"], [{ state: "open", title: "Update: ForwardFuture.Scarlet to 0.1.20" }]), false);
-  assert.equal(await check(["0.1.19"], [{ state: "closed", title: "Update: ForwardFuture.Scarlet to 0.1.200" }]), false);
   await assert.rejects(check(["0.1.19"], [], true), /Incomplete/);
+});
+
+const publisher = { login: "package-publisher", id: 123 };
+const installer = (v = version) => ({ status: "added", filename: `manifests/f/ForwardFuture/Scarlet/${v}/ForwardFuture.Scarlet.installer.yaml` });
+
+function submissionApi({ state = "open", user, files }) {
+  return async path => {
+    if (path.endsWith("/contents/manifests/f/ForwardFuture/Scarlet")) return [{ type: "dir", name: "0.1.19" }];
+    if (path.startsWith("search/")) {
+      const query = new URL(path, "https://example.org").searchParams.get("q");
+      const open = query.includes("is:open");
+      if (!open) assert.ok(query.includes(`is:closed author:${publisher.login} "${version}"`));
+      const match = { number: 42, title: `Update: ForwardFuture.Scarlet to ${version}`, state, user };
+      return { items: open === (state === "open") ? [match] : [] };
+    }
+    const page = path.match(/^repos\/microsoft\/winget-pkgs\/pulls\/42\/files\?per_page=100&page=(\d+)$/);
+    assert.ok(page, path);
+    assert.ok(files, "should not fetch this author's files");
+    return files.slice((Number(page[1]) - 1) * 100, Number(page[1]) * 100);
+  };
+}
+
+test("a matching title does not block WinGet without a pending Scarlet installer change", async () => {
+  const other = { status: "added", filename: "manifests/f/ForwardFuture/Other/0.1.200/ForwardFuture.Scarlet.installer.yaml" };
+  const unrelated = [other, { ...installer(), status: "removed" }, installer("preview"), installer("extra/0.1.200"),
+    { ...installer(), filename: installer().filename + ".bak" }];
+  assert.equal(await needsUpdate(version, submissionApi({ files: unrelated })), true);
+  assert.equal(await needsUpdate(version, submissionApi({ files: unrelated }), publisher), true);
+  // Keep pending community updates for review, even when the rollout has moved to a newer version.
+  const pending = submissionApi({ files: [...Array(100).fill(other), installer("0.1.20")] });
+  const warnings = [];
+  assert.equal(await needsUpdate(version, pending, undefined, line => warnings.push(line)), false);
+  assert.equal(await needsUpdate(version, pending, publisher, line => warnings.push(line)), false);
+  assert.equal(warnings.length, 2);
+  for (const line of warnings) assert.match(line, /open Scarlet submission .*winget-pkgs\/pull\/42$/);
+});
+
+test("only the publisher's previous submission of this exact version keeps a rejected update on hold", async () => {
+  const warnings = [];
+  const check = (user, files) => needsUpdate(version, submissionApi({ state: "closed", user, files }), publisher, line => warnings.push(line));
+  assert.equal(await check({ ...publisher, id: 456 }), true);
+  assert.equal(await check(null), true);
+  assert.equal(await check(publisher, [installer("0.1.20")]), true);
+  assert.equal(await check(publisher, [installer()]), false);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /previous Scarlet submission .*winget-pkgs\/pull\/42$/);
+  await assert.rejects(needsUpdate(version, submissionApi({}), { login: publisher.login }), /Invalid WinGet publisher/);
+  await assert.rejects(needsUpdate(version, submissionApi({}), { id: publisher.id }), /Invalid WinGet publisher/);
 });

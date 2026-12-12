@@ -8,13 +8,11 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { verifyWindowsProduct } from "../../apps/desktop/scripts/verify-desktop-package.mjs";
 import { updatePlatforms } from "./prepare-desktop-updates.mjs";
+import { catalog, github, id, needsUpdate, stable } from "./winget-submissions.mjs";
 
-const id = "ForwardFuture.Scarlet";
 const repo = "Forward-Future/scarlet";
 const home = `https://github.com/${repo}`;
-const catalog = "manifests/f/ForwardFuture/Scarlet";
 const schema = "1.28.0";
-const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const upgradeCode = "{D96DE3A0-97FE-5BD6-9F44-0303C6DC1566}";
 
 export function stablePackage(release) {
@@ -94,25 +92,6 @@ Installers:
     ProductCode: '${productCode}'
     UpgradeCode: '${upgradeCode}'`),
   };
-}
-
-async function github(path, optional = false) {
-  const headers = process.env.GH_TOKEN ? { authorization: `Bearer ${process.env.GH_TOKEN}` } : {};
-  const res = await fetch(`https://api.github.com/${path}`, { headers, signal: AbortSignal.timeout(30_000) });
-  if (optional && res.status === 404) return null;
-  if (!res.ok) throw new Error(`GitHub ${path} returned ${res.status}`);
-  return res.json();
-}
-
-// Only update an accepted package. Leave a pending or rejected submission for a maintainer to review.
-export async function needsUpdate(version, api = github) {
-  const versions = await api(`repos/microsoft/winget-pkgs/contents/${catalog}`, true);
-  if (!versions?.some(entry => entry.type === "dir" && stable.test(entry.name))) return false;
-  if (versions.some(entry => stable.test(entry.name) && entry.name.localeCompare(version, "en", { numeric: true }) >= 0)) return false;
-  const query = encodeURIComponent(`repo:microsoft/winget-pkgs is:pr in:title "${id}"`);
-  const result = await api(`search/issues?q=${query}&sort=updated&order=desc&per_page=100`);
-  if (result.incomplete_results) throw new Error("Incomplete WinGet submission search");
-  return !result.items.some(pr => pr.state === "open" || pr.title.split(/\s+/).includes(version));
 }
 
 export async function download(asset, directory, request = fetch) {

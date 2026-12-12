@@ -4,6 +4,8 @@ import { pathToFileURL } from "node:url";
 
 export const WATCHDOG_MARKER = "<!-- scarlet-release-watchdog -->";
 export const WATCHDOG_TITLE = "Release publish blocked on main";
+// The workflow creates alerts with GITHUB_TOKEN. Issue titles and bodies are public and can be copied.
+const actionsBotId = 41898282;
 
 const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const isRetryableStatus = status => status === 408 || status === 429 || (status >= 500 && status <= 599);
@@ -46,7 +48,8 @@ function github(repository, token, fetchImpl, { maxAttempts = 4, retryDelayMs = 
 async function findWatchdogIssue(request) {
   for (let page = 1; page <= 5; page++) {
     const issues = await request(`/issues?state=open&per_page=100&page=${page}`);
-    const match = issues.find(issue => !issue.pull_request && typeof issue.body === "string" && issue.body.includes(WATCHDOG_MARKER));
+    const match = issues.find(issue => !issue.pull_request && issue.user?.id === actionsBotId &&
+      typeof issue.body === "string" && issue.body.includes(WATCHDOG_MARKER));
     if (match) return match;
     if (issues.length < 100) return null;
   }

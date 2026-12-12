@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { resolveLutFile } from "@scarlet/render";
 import type { SavedLut } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
-import { accessToken } from "./auth.js";
+import { accessToken, editorToken } from "./auth.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -45,16 +45,15 @@ it("saves a LUT for every project, lists it, keeps the same file once, and lets 
 it("takes a file from disk by its path in the desktop app, and refuses one that isn't a LUT FFmpeg can read", async () => {
   const onDisk = join(directory, "Sony S-Log3.cube");
   writeFileSync(onDisk, cube);
-  const fromPath = await workspace.app.request("/api/luts/import", { method: "POST", body: JSON.stringify({ path: onDisk }),
-    headers: { ...auth(), "Content-Type": "application/json" } });
+  const headers = { Authorization: "Bearer " + editorToken(workspace.ctx), "Content-Type": "application/json" };
+  const fromPath = await workspace.app.request("/api/luts/import", { method: "POST", body: JSON.stringify({ path: onDisk }), headers });
   expect(fromPath.status).toBe(201);
   const broken = await upload("broken.cube", cube.split("\n").slice(0, 4).join("\n"));
   expect(broken.status).toBe(400);
   expect(await broken.json()).toMatchObject({ error: { code: "bad_lut" } });
   const notLut = join(directory, "notes.txt");
   writeFileSync(notLut, cube);
-  expect((await workspace.app.request("/api/luts/import", { method: "POST", body: JSON.stringify({ path: notLut }),
-    headers: { ...auth(), "Content-Type": "application/json" } })).status).toBe(400);
+  expect((await workspace.app.request("/api/luts/import", { method: "POST", body: JSON.stringify({ path: notLut }), headers })).status).toBe(400);
 });
 
 it("deletes a saved LUT and its file", async () => {

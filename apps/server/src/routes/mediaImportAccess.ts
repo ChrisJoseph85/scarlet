@@ -21,7 +21,7 @@ import { jsonBody, requireMedia, requireProjectHeader } from "./util.js";
 const decision = z.object({ decision: z.enum(["deny", "once", "folder"]) }).strict();
 type Decision = z.infer<typeof decision>["decision"];
 type Details = { projectId: string; projectName: string } & (
-  { folder: string; files: string[]; relink?: string; search?: string[] } | { preferences: MediaPreferencePrompt }
+  { folder: string; files: string[]; destination?: string; relink?: string; search?: string[] } | { preferences: MediaPreferencePrompt }
 );
 type Prompt = Details & { id: string; expiresAt: number };
 
@@ -64,6 +64,8 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
   r.get("/media-import-access", editor, c => {
     const grants = ctx.db.prepare(`SELECT g.id, g.project_id AS projectId, p.name AS projectName, g.folder
       FROM media_import_grants g JOIN projects p ON p.id = g.project_id ORDER BY p.name, g.folder`).all();
+    grants.push(...ctx.db.prepare(`SELECT id, project_id AS projectId, project_name AS projectName, destination, folder
+      FROM transfer_grants ORDER BY destination, project_name, folder`).all());
     return c.json({ pending: Array.from(pending.values(), entry => entry.prompt), grants });
   });
 
@@ -94,6 +96,7 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
 
   r.delete("/media-import-access/grants/:id", editor, c => {
     ctx.db.prepare("DELETE FROM media_import_grants WHERE id = ?").run(c.req.param("id"));
+    ctx.db.prepare("DELETE FROM transfer_grants WHERE id = ?").run(c.req.param("id"));
     changed();
     return c.json({ ok: true });
   });
@@ -213,5 +216,7 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     return c.json(result, result.deduplicatedFrom ? 200 : 201);
   });
 
-  return r;
+  return { routes: r, ask, changed };
 }
+
+export type MediaAccess = ReturnType<typeof mediaImportAccessRoutes>;

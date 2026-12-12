@@ -4,7 +4,7 @@ import { z } from "zod/v3";
 import { ImportKitRequest, KIT_EXTENSION, KitPreference, UndoKitImportRequest } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { refuseHeadlessPath } from "../headless.js";
+import { requireLibraryPathAccess } from "./libraryAccess.js";
 import { safeFileName } from "../services/fileName.js";
 import { importKit, inspectKit, kitChoices, makeKit } from "../services/kits.js";
 import { kitHistory, undoKitImport } from "../services/kitHistory.js";
@@ -37,9 +37,9 @@ export function kitRoutes(ctx: Ctx) {
     return new Response(body, { headers: { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(safeFileName(opts.name) + KIT_EXTENSION)}` } });
   });
 
-  // A kit is read from a path the client names, so a headless engine has none to open.
-  r.use("/kits/inspect", async (_c, next) => { refuseHeadlessPath(ctx); await next(); });
-  r.use("/kits/import", async (_c, next) => { refuseHeadlessPath(ctx); await next(); });
+  // Both the preview and the import open a local file chosen in the desktop.
+  r.use("/kits/inspect", async (c, next) => { requireLibraryPathAccess(c); await next(); });
+  r.use("/kits/import", async (c, next) => { requireLibraryPathAccess(c); await next(); });
   r.post("/kits/inspect", async (c) => c.json(await inspectKit(ctx, (await jsonBody(c, z.object({ path: z.string().min(1).max(4096) }))).path)));
 
   r.post("/kits/import", async (c) => c.json(await importKit(ctx, c.var.user, await jsonBody(c, ImportKitRequest), AbortSignal.any([ctx.shutdown, c.req.raw.signal]))));

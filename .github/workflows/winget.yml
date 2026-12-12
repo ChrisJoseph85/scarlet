@@ -80,17 +80,44 @@ jobs:
     environment: release
     timeout-minutes: 10
     steps:
+      # Read the dedicated publisher's public identity without giving the token to repository code.
+      - name: Identify the WinGet publisher
+        id: publisher
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_CREATE_GITHUB_TOKEN }}
+        run: |
+          if (!$env:GH_TOKEN) { throw 'Set the WinGet token in the release environment.' }
+          $user = Invoke-RestMethod -Uri https://api.github.com/user -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -MaximumRedirection 0
+          if ($user.id -notmatch '^[1-9][0-9]*$' -or $user.login -notmatch '^[a-zA-Z0-9-]+$') { throw 'Invalid WinGet publisher.' }
+          "id=$($user.id)" >> $env:GITHUB_OUTPUT
+          "login=$($user.login)" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/winget-submissions.mjs
+          sparse-checkout-cone-mode: false
+      - name: Check for pending or rejected submissions before publishing
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PUBLISHER_ID: ${{ steps.publisher.outputs.id }}
+          PUBLISHER_LOGIN: ${{ steps.publisher.outputs.login }}
+        run: node .github/scripts/winget-submissions.mjs
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.check.outputs.submit == 'true'
         with:
           name: winget-${{ needs.prepare.outputs.version }}
           path: package
       - name: Verify Microsoft WinGetCreate
+        if: steps.check.outputs.submit == 'true'
         run: |
           Invoke-WebRequest https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe -OutFile wingetcreate.exe
           if ((Get-FileHash wingetcreate.exe).Hash -ne '63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413') {
             throw 'Unexpected WinGetCreate checksum.'
           }
       - name: Submit the verified version to the community repository
+        if: steps.check.outputs.submit == 'true'
         env:
           DOTNET_ROLL_FORWARD: Major
           WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_CREATE_GITHUB_TOKEN }}

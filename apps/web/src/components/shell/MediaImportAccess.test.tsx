@@ -220,3 +220,20 @@ it("names both files when an external tool wants to change a link", async () => 
   await click("Deny");
   expect(dialog()).toBeNull();
 });
+
+it("names the destination computer on both the transfer prompt and its saved permission", async () => {
+  const transfer = { ...pending(), destination: "Mac Studio" };
+  requests = [transfer];
+  await mount();
+  expect(dialog()?.textContent).toContain("Allow this transfer?");
+  expect(dialog()?.textContent).toContain("Mac Studio");
+  expect(dialog()?.textContent).toContain("Studio Reel");
+  expect(dialog()?.textContent).toContain("Take 2.wav");
+  await click("Allow once");
+  expect(writes[0]?.body).toEqual({ decision: "once" });
+  grants = [transfer];
+  await changed();
+  expect(host.querySelector("section")?.textContent).toContain("Mac Studio");
+  await click("Revoke access");
+  expect(host.querySelector("section")).toBeNull();
+});

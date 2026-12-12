@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { createProject } from "@scarlet/timeline";
 import type { TransitionPack } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken, localUser } from "../auth.js";
+import { accessToken, editorToken, localUser } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { taskPrompt } from "../services/taskPrompts.js";
 import { createTask } from "../services/tasks.js";
@@ -53,7 +53,7 @@ describe("transition packs API", () => {
     // Import via JSON file path (desktop import flow) -> detects screen mode + friendly name.
     const pathImport = await scarlet.app.request("/api/transitions/import", {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${editorToken(scarlet.ctx)}`, "Content-Type": "application/json" },
       body: JSON.stringify({ path: sampleMp4 }),
     });
     expect(pathImport.status).toBe(201);
@@ -194,7 +194,7 @@ describe("the saved list of transition packs", () => {
 
     const res = await scarlet.app.request("/api/transitions/import", {
       method: "POST",
-      headers: { Authorization: `Bearer ${accessToken(scarlet.ctx, localUser(scarlet.ctx))}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${editorToken(scarlet.ctx)}`, "Content-Type": "application/json" },
       body: JSON.stringify({ path: notes }),
     });
     expect(res.status).toBe(400);

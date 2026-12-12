@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { skillOperation, type ImportKitRequest, type ImportKitResult, type KitAction, type KitChoices, type KitImport, type KitPlan, type StyleGuideRecord } from "@scarlet/shared";
 import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, editorToken } from "../auth.js";
 import { openZip, textEntry, writeZip } from "../zip.js";
 import { importLut, listLuts } from "./luts.js";
 import { createSkill, seedSkillList, skillDiskPath, skillHistory, updateSkill } from "./skills.js";
@@ -35,9 +35,10 @@ afterEach(async () => {
 });
 
 async function request<T>(app: ScarletApp, path: string, body?: unknown): Promise<T> {
+  const token = path === "/kits/inspect" || path === "/kits/import" ? editorToken(app.ctx) : accessToken(app.ctx);
   const res = await app.app.request(`/api${path}`, {
     method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
-    headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
   });
   if (!res.ok) throw new Error(((await res.json()) as { error: { message: string } }).error.message);
   return await res.json() as T;

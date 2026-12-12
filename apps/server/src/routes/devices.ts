@@ -8,7 +8,11 @@ import type { Ctx } from "../context.js";
 import { AppUpdateReport } from "../devices/appUpdates.js";
 import { devices, jsonRequest } from "../devices/links.js";
 import { tryReuseRemoteMedia } from "../devices/mediaReuse.js";
-import { fileUpload } from "../devices/sends.js";
+import { approveTransfers, transferCheck } from "../devices/transferAccess.js";
+import { localPath } from "../services/requestedMedia.js";
+import { canBrowseVideoFolders } from "./libraryAccess.js";
+import type { MediaAccess } from "./mediaImportAccess.js";
+import { fileUpload, isLink } from "../devices/sends.js";
 import { DeviceId } from "../devices/transport.js";
 import { Id } from "../devices/files.js";
 import { fromLinkedComputer } from "../devices/origin.js";
@@ -20,7 +24,10 @@ import { requestAttempt } from "../services/taskAttempt.js";
 import { pictureLane } from "../services/pictureWork.js";
 import { jsonBody, optionalNumberParam } from "./util.js";
 
-export function deviceRoutes(ctx:Ctx) {
+export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
+  function requireLocalTool(c: Context<AppEnv>) {
+    if (fromLinkedComputer() || requestAttempt(c.req.raw)) throw forbidden("Only a local tool can request a transfer.");
+  }
   const r = new Hono<AppEnv>();
   // Linking computers is the desktop's. A headless engine starts no links and opens none of their paths.
   r.use("*", async (_c, next) => {
@@ -96,7 +103,7 @@ export function deviceRoutes(ctx:Ctx) {
   });
   // Incoming requests are owned by this desktop. Peer workspace routes never have access to its other links.
   r.use("/receive/*", async (c, next) => {
-    if (fromLinkedComputer() || requestAttempt(c.req.raw)) throw forbidden("Only the editor can request videos from another computer.");
+    if (fromLinkedComputer() || !canBrowseVideoFolders(c)) throw forbidden("Only the editor can request videos from another computer.");
     await next();
   });
   r.post("/receive", async c => {
@@ -120,12 +127,19 @@ export function deviceRoutes(ctx:Ctx) {
   });
   r.post("/sends", async c => {
     const { destination, projectId, sources } = await jsonBody(c, z.object({ destination: DeviceId, projectId: Id, sources: z.array(z.string().min(1)).min(1).max(10_000) }));
-    return c.json(await devices(ctx).sends.start(destination, projectId, sources), 202);
+    const links = devices(ctx);
+    if (c.var.editor) return c.json(await links.sends.start(destination, projectId, sources, "editor"), 202);
+    if (sources.every(isLink)) return c.json(await links.sends.start(destination, projectId, sources, new Map()), 202);
+    requireLocalTool(c);
+    const normalized = sources.map(source => isLink(source) ? source : localPath(source));
+    const approvals = await approveTransfers(links, access, destination, projectId, normalized.filter(path => !isLink(path)), c.req.raw.signal);
+    return c.json(await links.sends.start(destination, projectId, normalized, approvals), 202);
   });
   r.put("/sends/:id", async c => c.json(devices(ctx).sends.pause(c.req.param("id"), (await jsonBody(c, z.object({ paused: z.boolean() }))).paused)));
   r.delete("/sends/:id", c => c.json(devices(ctx).sends.cancel(c.req.param("id"))));
   // Thumbnail frame for a local file still being sent to another computer, decoded directly from this computer's disk.
   r.get("/sends/:id/items/:index/frame", async c => {
+    if (c.var.standalone || fromLinkedComputer() || requestAttempt(c.req.raw)) throw forbidden("Only the local editor can preview a transfer.");
     const rawIndex = c.req.param("index");
     if (!/^\d+$/.test(rawIndex)) throw badRequest("bad_index", "Invalid file index.");
     const file = devices(ctx).sends.itemSource(c.req.param("id"), Number(rawIndex));
@@ -168,13 +182,18 @@ export function deviceRoutes(ctx:Ctx) {
     const peer=DeviceId.parse(c.req.param("peer"));
     const url=new URL(c.req.url);
     const route=url.pathname.slice(("/api/devices/to/"+peer).length);
+    // A proxy request arrives with the peer's workspace credential. Enforce the caller's limits here too.
+    if (!canBrowseVideoFolders(c) && /^\/api\/storage\/(?:media|folder-videos)(?:\/|$)/.test(route)) {
+      throw forbidden("Choose shared videos in Scarlet.");
+    }
     if (route.startsWith("/api/connectors/") && !c.var.editor) throw forbidden("Only the editor can use Connectors.");
     url.search = new URLSearchParams([...url.searchParams].filter(([name]) => name !== "token")).toString();
     const media = /^\/api\/projects\/([\w-]+)\/media\/import$/.exec(route);
-    const attachment = /^\/api\/projects\/[\w-]+\/attachments$/.test(route);
-    if (c.req.method === "POST" && (media || attachment) && c.req.header("content-type")?.includes("application/json")) {
+    const attachment = /^\/api\/projects\/([\w-]+)\/attachments$/.exec(route);
+    if (c.req.method === "POST" && (media || (attachment && c.req.header("content-type")?.includes("application/json")))) {
       const input = await jsonBody(c,z.object({path:z.string().optional(),name:z.string().optional(),importId:z.string().uuid().optional(),
         deferFormat:z.boolean().optional()}).passthrough());
+      if (media && input.folderVideoId !== undefined && !canBrowseVideoFolders(c)) throw forbidden("Choose shared videos in Scarlet.");
       if (!input.path) {
         const links = devices(ctx);
         const response = await links.request(peer, route, { ...jsonRequest(input), signal: c.req.raw.signal });
@@ -182,7 +201,15 @@ export function deviceRoutes(ctx:Ctx) {
         return response;
       }
       const { importId } = input;
-      if (media) {
+      let check: ReturnType<typeof transferCheck> | undefined;
+      if (!c.var.editor) {
+        requireLocalTool(c);
+        const project = (media ?? attachment)![1]!;
+        input.path = localPath(input.path);
+        const approvals = await approveTransfers(devices(ctx), access, peer, project, [input.path], c.req.raw.signal);
+        check = transferCheck(ctx, peer, project, input.path, approvals.get(input.path)!);
+      }
+      if (media && !check) {
         const links = devices(ctx);
         const reused = await tryReuseRemoteMedia(links, peer, media[1]!, input.path, {
           name: input.name || undefined,
@@ -200,7 +227,7 @@ export function deviceRoutes(ctx:Ctx) {
         }
       }
       let uploaded = 0;
-      const upload = await fileUpload(input.path, { name: input.name || undefined, signal: c.req.raw.signal, onChunk: (bytes, size) => {
+      const upload = await fileUpload(input.path, { check, name: input.name || undefined, signal: c.req.raw.signal, onChunk: (bytes, size) => {
         uploaded += bytes;
         if (importId) progress.set(importId, uploaded / Math.max(1, size));
       } });

@@ -6,7 +6,7 @@ import { findChrome, hasChrome } from "@scarlet/render";
 import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, TASK_HEADER, type StyleGuideAsset, type StyleGuideRecord, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, editorToken } from "../auth.js";
 import { saveTask } from "../services/tasks.js";
 
 let directory: string;
@@ -120,7 +120,7 @@ describe("style guide assets", () => {
     // Local path upload + read
     const tmpFile = join(directory, "rules.md");
     writeFileSync(tmpFile, "# Brand Guide\nAlways use matte black.");
-    const pathUp = await api("POST", `/style-guides/${created.id}/assets`, { path: tmpFile });
+    const pathUp = await api("POST", `/style-guides/${created.id}/assets`, { path: tmpFile }, { Authorization: "Bearer " + editorToken(workspace.ctx) });
     expect(pathUp.status).toBe(201);
     const { asset: mdAsset } = await pathUp.json() as { asset: StyleGuideAsset };
 

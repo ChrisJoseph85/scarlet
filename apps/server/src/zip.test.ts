@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -47,6 +47,35 @@ it("refuses a file that isn't an archive, or one cut short", async () => {
 
 // Sizes as a kit of large files would have them, without writing gigabytes: nothing here reads a file.
 const big = (name: string, size: number): ZipEntry => ({ name, size, crc: 0, sha256: "", file: join(dir, "never-read.bin") });
+
+it("bounds the directory independently of media size, on both read and write", async () => {
+  const file = join(dir, "large-index.zip");
+  const size = 32 * 1024 * 1024 + 1;
+  writeFileSync(file, "");
+  truncateSync(file, size);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt32LE(size, 12);
+  appendFileSync(file, end);
+  await expect(openZip(file).then(zip => zip.close())).rejects.toMatchObject({ status: 413, code: "kit_too_large" });
+  const many = Array.from({ length: 1024 }, (_, i) => big(i + "é".repeat(16_384), 0));
+  expect(() => checkZipFits(many)).toThrow(expect.objectContaining({ status: 413, code: "kit_too_large" }));
+  expect(() => checkZipFits([big("é".repeat(32_768), 0)])).toThrow(expect.objectContaining({ status: 413, code: "kit_too_large" }));
+  expect(() => checkZipFits([big("large.mp4", size * 10)])).not.toThrow();
+});
+
+it("rejects a directory record whose name extends beyond the list", async () => {
+  const file = join(dir, "truncated-name.zip");
+  const record = Buffer.alloc(46);
+  record.writeUInt32LE(0x02014b50);
+  record.writeUInt16LE(1, 28);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(record.length, 12);
+  writeFileSync(file, Buffer.concat([record, end]));
+  await expect(openZip(file).then(zip => zip.close())).rejects.toMatchObject({ code: "not_a_kit" });
+});
 
 it("refuses a kit past what a zip can hold before any of it is written", async () => {
   // Together past 4 GB, though each file is under it.

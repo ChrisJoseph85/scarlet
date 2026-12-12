@@ -1,9 +1,8 @@
 import { Hono } from "hono";
-import { UsageCheckpoint } from "@scarlet/shared";
+import { selectedLocalModel, type ServerSettings, UsageCheckpoint } from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, forbidden } from "../errors.js";
 import { refuseHeadlessPath } from "../headless.js";
 import { mediaPreferenceChoices } from "../services/mediaPreferences.js";
@@ -15,6 +14,14 @@ import { connectElevenLabs, disconnectElevenLabs, elevenLabsSetup } from "../tra
 import { availableTranscriptionProvider, elevenLabsTranscriptionIssue } from "../transcribe/index.js";
 import { localRuntimeIssue, localRuntimeStatus, resolveLocalRuntime } from "../transcribe/localRuntime.js";
 import { jsonBody } from "./util.js";
+import { canUseLibraryPaths } from "./libraryAccess.js";
+
+/** Earlier settings identified a custom model by its paths alone. Keep the selection without exposing either path. */
+function settingsWithoutPaths(settings: ServerSettings): ServerSettings {
+  const { whisperCppPath, whisperModelPath, ...transcription } = settings.transcription;
+  if (whisperCppPath || whisperModelPath) transcription.localModel = selectedLocalModel(settings.transcription);
+  return { ...settings, transcription, remoteVideoFolders: [] };
+}
 
 /** Count real human editing requests across the library (capped at 3), ignoring the pre-seeded sample task. */
 function editorRequestCount(ctx: Ctx, sampleThreadId?: string): number {
@@ -58,8 +65,7 @@ export function settingsRoutes(ctx: Ctx) {
 
   r.get("/settings", async (c) => {
     const raw = ctx.settings();
-    // Local folder paths stay on this computer and never cross a peer link.
-    const settings = fromLinkedComputer() ? { ...raw, remoteVideoFolders: [] } : raw;
+    const settings = canUseLibraryPaths(c) ? raw : settingsWithoutPaths(raw);
     const transcriptionAvailable = !!await availableTranscriptionProvider(ctx);
     const sampleThreadId = sampleProjectThreadId(ctx);
     const editorRequests = editorRequestCount(ctx, sampleThreadId);
@@ -93,13 +99,13 @@ export function settingsRoutes(ctx: Ctx) {
   r.get("/settings/local-model", async (c) => c.json(await localRuntimeStatus(ctx)));
 
   r.get("/settings/video-folders", async (c) => {
-    if (fromLinkedComputer()) throw forbidden("Video folders are configured on that computer.");
+    if (!canUseLibraryPaths(c)) throw forbidden("Video folders are configured on that computer.");
     return c.json(await videoFoldersInfo(ctx));
   });
 
   r.patch("/settings", async (c) => {
     const patch = await jsonBody(c, z.record(z.unknown()));
-    if (c.var.standalone && Object.keys(patch).some(k => !["talkingToYou", "checkIn", "learningChecks"].includes(k))) {
+    if (!canUseLibraryPaths(c) && Object.keys(patch).some(k => !["talkingToYou", "checkIn", "learningChecks"].includes(k))) {
       throw forbidden("Use settings_update to request media preferences with the editor’s approval.");
     }
     if ("dialogue" in patch) throw badRequest("dialogue_settings_moved", "Dialogue preferences are in your skills now: edit the one that guides the dialogue pass.");
@@ -127,7 +133,7 @@ export function settingsRoutes(ctx: Ctx) {
     if (previous.hwaccel !== settings.render.hwaccel || previous.previewHeight !== settings.render.previewHeight) {
       ctx.bus.publish({ type: "render.settings.updated" });
     }
-    return c.json({ settings });
+    return c.json({ settings: canUseLibraryPaths(c) ? settings : settingsWithoutPaths(settings) });
   });
 
   return r;

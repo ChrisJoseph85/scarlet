@@ -22,12 +22,7 @@ const OPENROUTER_HEADERS = {
   "X-Title": "Scarlet",
 } as const;
 
-// Inherited headers can include secrets. Keep them in the child environment, off the --settings command line.
-function openRouterHeaders(base: NodeJS.ProcessEnv): string {
-  const existing = base.ANTHROPIC_CUSTOM_HEADERS ?? Object.entries(base).find(([key]) => key.toUpperCase() === "ANTHROPIC_CUSTOM_HEADERS")?.[1];
-  const kept = (existing ?? "").split(/\r?\n/).filter(line => line.trim() && !/^\s*(?:http-referer|x-title|x-openrouter-title)\s*:/i.test(line));
-  return [...kept, ...Object.entries(OPENROUTER_HEADERS).map(([key, value]) => `${key}: ${value}`)].join("\n");
-}
+const OPENROUTER_HEADER_LINES = Object.entries(OPENROUTER_HEADERS).map(([key, value]) => `${key}: ${value}`).join("\n");
 
 /** The two providers that run models on this computer. */
 export const LOCAL_PROVIDERS = ["ollama", "lmstudio"] as const satisfies readonly ExtraProvider[];
@@ -289,12 +284,13 @@ export function parallelLimits(agent: AgentId, maxParallel: number): { tasks: nu
 
 // -- running ----------------------------------------------------------------
 
-/** Variables that would send Claude Code to Anthropic's own sign-in or to a cloud instead of the provider, and the custom endpoint's key, which reaches Claude Code only as its token. */
+/** Routing and credentials for the previous endpoint, including arbitrary headers that may contain secrets. */
 const ROUTING_VARS = [
   "SCARLET_CUSTOM_API_KEY",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_CUSTOM_HEADERS",
   "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CODE_USE_BEDROCK",
   "CLAUDE_CODE_USE_VERTEX",
@@ -316,8 +312,7 @@ const MODEL_VARS = [
 /**
  * The environment that points Claude Code at a provider, built on the run's own: the provider's address and token,
  * an empty API key (so `--bare` stays off), no Anthropic sign-in or cloud, and the chosen model for every tier.
- * `settingsEnv` omits the token and custom headers from Claude Code's `--settings` flag, which outranks an `env` block in
- * the user's own settings; both may carry secrets and the flag is on the command line.
+ * `settingsEnv` omits the token from Claude Code's `--settings` flag, which is visible on the command line.
  * An error in plain words when the run can't start: no model chosen, no OpenRouter key, or no custom endpoint address.
  * A custom endpoint without a key gets a placeholder token, as a local server does.
  */
@@ -342,9 +337,11 @@ export function providerRunEnv(
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
   };
-  const drop = new Set([...ROUTING_VARS, ...MODEL_VARS, ...(agent === "openrouter" ? ["ANTHROPIC_CUSTOM_HEADERS"] : [])]);
+  const drop = new Set([...ROUTING_VARS, ...MODEL_VARS]);
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(base).filter(([k]) => !drop.has(k.toUpperCase())));
   Object.assign(env, settingsEnv, { ANTHROPIC_AUTH_TOKEN: token });
-  if (agent === "openrouter") env.ANTHROPIC_CUSTOM_HEADERS = openRouterHeaders(base);
-  return { env, settingsEnv };
+  // Override headers in the user's Claude settings too. Only Scarlet's public attribution can cross endpoints.
+  const headers = agent === "openrouter" ? OPENROUTER_HEADER_LINES : "";
+  if (headers) env.ANTHROPIC_CUSTOM_HEADERS = headers;
+  return { env, settingsEnv: { ...settingsEnv, ANTHROPIC_CUSTOM_HEADERS: headers } };
 }
