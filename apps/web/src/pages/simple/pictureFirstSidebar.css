@@ -122,9 +122,15 @@
 /* The selected edit is already pictured in the list. Its reply target shares
    the draft's surface, leaving the title available to expand and the × to clear. */
 [data-workspace] .simple-rail .simple-thread:not([data-notes-mode]) > .composer-dock {
-  padding: 2px 12px 14px;
+  padding: 2px 12px 12px;
   border: 0;
   background: transparent;
+}
+/* A new edit and a follow-up use the same space as the one-line reply target.
+   Keep that area clickable by including it in the text field and its sizing copy. */
+[data-workspace] .simple-rail .composer-input { --reply-row: 30px; }
+[data-workspace] .simple-rail .simple-thread:not([data-notes-mode]) .composer-context-row + .composer-box {
+  --draft-inset: var(--reply-row);
 }
 [data-workspace] .simple-rail .composer-input > .composer-box {
   --composer-surface: #212123;
@@ -137,8 +143,8 @@
   border-top-right-radius: 0;
 }
 [data-workspace] .simple-rail .composer-input > .composer-aim-line:has(.composer-aim-badge) {
-  min-height: 40px;
-  padding: 6px 8px 2px 5px;
+  min-height: calc(var(--reply-row) + 1px); /* Includes the shared top border. */
+  padding: 2px 8px 0 5px;
   background: #212123;
 }
 [data-workspace] .simple-rail .composer-aim-line:has(.composer-aim-badge) + .composer-box { border-top: 0; }
@@ -152,8 +158,15 @@
   font-size: 13px;
   font-weight: 400;
 }
-[data-workspace] .simple-rail .composer-box .composer-message { min-height: 63px; }
-[data-workspace] .simple-rail .composer-box .composer-message > * { font-size: 15px; line-height: 22px; }
+[data-workspace] .simple-rail .composer-box .composer-message {
+  min-height: calc(63px + var(--draft-inset, 0px));
+  max-height: calc(min(10rem, 26vh) + var(--draft-inset, 0px));
+}
+[data-workspace] .simple-rail .composer-box .composer-message > * {
+  padding-top: calc(10px + var(--draft-inset, 0px));
+  font-size: 15px;
+  line-height: 22px;
+}
 [data-workspace] .simple-rail .composer-message textarea::placeholder { color: #adadb0; }
 [data-workspace] .simple-rail .composer-actions :is(.composer-attach, .mic-ready, .composer-send) {
   width: 32px;

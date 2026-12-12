@@ -1460,6 +1460,35 @@ describe("the workspace and its column of edits", () => {
     expect(useUiStore.getState().agentDraft).toBe("Unsent follow-up");
   });
 
+  it.runIf(process.platform === "darwin")("keeps the message box steady between the list, edits and their conversations", async () => {
+    const { checkComposerLayout } = await import("../../../test/composerLayout");
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const task = Task.parse({ id: "opening", projectId: PRJ, kind: "edit", agent: "claude", state: "done",
+      instruction: "Polish the opening", createdBy: { type: "human", name: "Editor" },
+      changeIds: [change.id], createdAt: "2026-11-24T10:00:00.000Z" });
+    const labels = ["Music", "Aborted first try leaves part of the opening sentence playing twice before the title"];
+    vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: labels.map((label, spot) => ({
+      changeId: change.id, spot, label, range: { start: spot * 4, end: spot * 4 + 2 }, previous: [], check: "Check the opening.",
+    })) });
+    useProjectStore.setState({ current: { ...data, tasks: [task], changes: [change], notes: [] } });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const sidebar = () => container.querySelector(".simple-thread")!.outerHTML;
+    const states = [sidebar()];
+    const click = (selector: string, index = 0) => act(async () => container.querySelectorAll<HTMLButtonElement>(selector)[index]!.click());
+    for (const [index, label] of labels.entries()) {
+      await click(".review-rail-list button.simple-edit", index);
+      expect(container.querySelector(".composer-aim-words")?.textContent).toBe(label);
+      states.push(sidebar());
+    }
+    await click(".review-rail-list .edit-conversation button", 1);
+    expect(container.querySelector("#conversation-panel textarea")).not.toBeNull();
+    states.push(sidebar());
+    await click(".conversation-back");
+    states.push(sidebar());
+    checkComposerLayout(states);
+  }, 60_000);
+
   it("keeps the open edit and its draft separate from the conversation and a new question", async () => {
     const { data } = setupReview();
     const question = Task.parse({ id: "question", projectId: PRJ, kind: "edit", agent: "claude",
