@@ -170,15 +170,17 @@ export function clearVersionPlaces(projectId?: string): void {
  *   playhead to 0:00 for a version visited for the first time (or restores its saved time).
  */
 export function handleBranchTransition(projectId: string, fromBranch: string, toBranch: string, fromId?: string, toId?: string): { renamed: boolean; time?: number } {
-  if (fromBranch === toBranch) return { renamed: false };
+  const identified = !!fromId && !!toId;
+  if (fromBranch === toBranch && (!identified || fromId === toId)) return { renamed: false };
 
-  for (const token of pendingRenames) {
-    if (token.projectId === projectId && token.from === fromBranch && token.to === toBranch) {
-      pendingRenames.delete(token);
-      renameVersionPlace(projectId, fromBranch, toBranch);
-      lastRename = { projectId, from: fromBranch, to: toBranch };
-      return { renamed: true };
-    }
+  // A rename from another computer has no local request. Older engines still need the request
+  // to distinguish a rename from switching to another mix with the same footage.
+  const rename = [...pendingRenames].find(token => token.projectId === projectId && token.from === fromBranch && token.to === toBranch);
+  if (identified ? fromId === toId : rename) {
+    if (rename) pendingRenames.delete(rename);
+    renameVersionPlace(projectId, fromBranch, toBranch);
+    lastRename = { projectId, from: fromBranch, to: toBranch };
+    return { renamed: true };
   }
 
   lastRename = undefined;

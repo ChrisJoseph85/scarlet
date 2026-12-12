@@ -234,9 +234,18 @@ export function taskRoutes(ctx: Ctx) {
   // no such word: the request ends and what the editor said stands.
   r.on("POST", ["/tasks/:taskId/cancel", "/projects/:projectId/tasks/:taskId/cancel"], (c) => {
     return c.json(ctx.db.transaction(() => {
-      const task = requireTask(c.req.param("taskId"), c.req.param("projectId"));
-      if (c.req.query("queuedOnly") === "1" && !FINISHED_TASK.has(task.state) && (task.state !== "queued" || task.startedAt || (task.resumeRootId && !task.resumesAfterProjectStop))) {
+      let task = requireTask(c.req.param("taskId"), c.req.param("projectId"));
+      const queuedOnly = c.req.query("queuedOnly") === "1";
+      if (queuedOnly && !FINISHED_TASK.has(task.state) && (task.state !== "queued" || task.startedAt || (task.resumeRootId && !task.resumesAfterProjectStop))) {
         throw conflict("already_started", "Scarlet has already started on this request.");
+      }
+      // A connection drop can put the run back in line while Stop is on its way.
+      // Follow only its automatic reconnect, never a retry the editor started later.
+      while (!queuedOnly && task.state === "failed" && task.retryTaskId) {
+        const next = ctx.repos.tasks.get(task.retryTaskId);
+        if (next?.projectId !== task.projectId || next.resumeRootId !== (task.resumeRootId ?? task.id) ||
+            next.reconnects !== (task.reconnects ?? 0) + 1) break;
+        task = next;
       }
       return { task: cancelTask(ctx, task, { withdrawn: c.req.query("withdrawn") === "1" }) };
     }, "immediate")());

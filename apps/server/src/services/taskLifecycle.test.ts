@@ -777,6 +777,42 @@ it("tries a Gemini request again by itself when agy says its model couldn't be r
   expect(claude.retryTaskId).toBeUndefined();
 });
 
+it("honors Stop sent just as a dropped request was put back in line to reconnect", async () => {
+  const first = await request();
+  const dropped = (await end(first, { state: "failed", error: "There was a network issue connecting to the server, please try again." })).body.task;
+  const next = get(dropped.retryTaskId!);
+  expect(next).toMatchObject({ state: "queued", resumeRootId: first.id, reconnects: 1 });
+  const stop = `/projects/${project.id}/tasks/${first.id}/cancel`;
+  // Removing a queue entry that already started must never stop a run.
+  await api("POST", stop + "?queuedOnly=1");
+  expect(get(next.id).state).toBe("queued");
+  expect((await api("POST", stop)).body).toMatchObject({ task: { id: next.id, state: "cancelled" } });
+  expect(get(next.id).state).toBe("cancelled");
+  expect(get(first.id).state).toBe("failed");
+});
+
+it("stops the current automatic attempt even after it has reconnected more than once", async () => {
+  const first = await request();
+  let active = first;
+  for (let drop = 0; drop < 2; drop++) {
+    const ended = (await end(active, { state: "failed", error: "There was a network issue connecting to the server, please try again." })).body.task;
+    const next = get(ended.retryTaskId!);
+    saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
+    active = (await claim(next.id))!;
+    expect(active.state).toBe("claimed");
+  }
+  await api("POST", `/tasks/${first.id}/cancel`);
+  expect(get(active.id).state).toBe("cancelled");
+});
+
+it("leaves a fresh retry alone if a late Stop arrives for an earlier run", async () => {
+  const first = await request();
+  await end(first, { state: "failed", error: "Usage limit reached" });
+  const retry = (await api<{ task: Task }>("POST", `/tasks/${first.id}/retry`, {})).body.task;
+  await api("POST", `/tasks/${first.id}/cancel`);
+  expect(get(retry.id).state).toBe("queued");
+});
+
 it("no longer says a run is reconnecting once it is back, so its question's answer puts it in line as any answer does", async () => {
   const first = await request("Show the price dropping", "gemini");
   saveTask(app.ctx, { ...get(first.id), session: { agent: "gemini", id: "session-1" } });

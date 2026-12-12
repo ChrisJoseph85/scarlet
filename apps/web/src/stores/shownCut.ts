@@ -97,8 +97,16 @@ function stillOf(video: HTMLVideoElement | undefined) {
 function sync(force = false) {
   const shown = useShownCutStore.getState();
   const now = latest();
-  const sameBranch = now.projectId === shown.projectId && now.branch === shown.branch;
-  if (sameBranch && now.head === shown.head && now.timeline === shown.timeline) {
+  // A linked computer can delete and recreate a mix under the same name and even the same cut.
+  const replaced = !!now.branchId && !!shown.branchId && now.branchId !== shown.branchId;
+  const sameProject = now.projectId === shown.projectId;
+  let sameBranch = sameProject && now.branch === shown.branch && !replaced;
+  if (sameProject && !sameBranch && now.projectId && shown.branch && now.branch) {
+    sameBranch = handleBranchTransition(now.projectId, shown.branch, now.branch, shown.branchId, now.branchId).renamed;
+    // A rename takes effect immediately, even if the new cut must wait for playback to stop.
+    if (sameBranch) useShownCutStore.setState({ branch: now.branch, branchId: now.branchId });
+  }
+  if (sameBranch && now.branchId === shown.branchId && now.head === shown.head && now.timeline === shown.timeline) {
     // The working cut went back to the one on screen, as when an edit saved meanwhile was undone: nothing waits.
     heldBack = false;
     setHeldWaiting(false);
@@ -143,11 +151,7 @@ function sync(force = false) {
   setHeldWaiting(false);
   // Another project's or version's catch-up isn't this one's.
   if (!sameBranch && useCaughtUpStore.getState().caughtUp) useCaughtUpStore.setState({ caughtUp: undefined });
-  if (now.projectId !== shown.projectId) {
-    clearVersionPlaces();
-  } else if (now.projectId && shown.branch && now.branch && shown.branch !== now.branch) {
-    handleBranchTransition(now.projectId, shown.branch, now.branch, shown.branchId, now.branchId);
-  }
+  if (!sameProject) clearVersionPlaces();
   if (caughtUp) {
     // On the working cut's own clock, keep the playhead on the footage it was on, wherever the edits since put it.
     const fps = useProjectStore.getState().current?.project.settings.fps ?? 30;

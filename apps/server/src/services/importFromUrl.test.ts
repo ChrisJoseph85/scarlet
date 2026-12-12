@@ -284,6 +284,25 @@ it("restarts a resumed download when the original window disconnects while both 
   expect(stored()).toEqual([body.media.path]);
 });
 
+it("discards a cancelled download's saved bytes when no other window is resuming it", async () => {
+  const { ctx } = workspace;
+  const importId = randomUUID(), url = "https://media.example/cancel.png";
+  const revision = { etag: '"original"', total: bytes.length };
+  ctx.paths.ensureProject(project.id);
+  writeFileSync(join(ctx.paths.media(project.id), `.url-${importId}.part`), bytes.subarray(0, 2));
+  persistUrlImport(ctx, { projectId: project.id, importId, url, revision });
+  releaseUrlImport(ctx, importId);
+  const stop = new AbortController();
+  vi.mocked(downloadImport).mockImplementationOnce(async () => {
+    stop.abort();
+    throw stop.signal.reason;
+  });
+  const { body } = await importUrl(url, undefined, stop.signal, importId);
+  expect(body.error.code).toBe("download_cancelled");
+  expect(ctx.db.prepare("SELECT 1 FROM url_imports WHERE id = ?").get(importId)).toBeUndefined();
+  expect(stored()).toEqual([]);
+});
+
 it("hands the existing revision and consent to a waiting window when the first connection closes", async () => {
   const { ctx } = workspace;
   const importId = randomUUID(), url = "https://media.example/hand-off.png";

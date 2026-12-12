@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
 import { usePlayerStore } from "./player";
+import { beginBranchRename, consumeBranchRename } from "./versionPlaces";
 import { useProjectStore, type ProjectData } from "./project";
 import { applyOps } from "@scarlet/timeline";
 import {
@@ -157,6 +158,34 @@ it("stops saying edits are ready when the working cut goes back to the one on sc
   const cur = useProjectStore.getState().current!;
   useProjectStore.setState({ current: { ...cur, project: { ...cur.project, head: project.head }, timeline } });
   expect(useCaughtUpStore.getState().waiting).toBe(false);
+});
+
+it.each(["linked", "local legacy"])("keeps a saved edit waiting through a %s mix rename, then maps the playhead on pause", source => {
+  vi.useFakeTimers();
+  const { project, timeline } = open();
+  const branchId = source === "linked" ? "original" : undefined;
+  const current = useProjectStore.getState().current!;
+  useProjectStore.setState({ current: { ...current, project: { ...project, branch: "main", branchId } } });
+  setPlaybackScope("working");
+  usePlayerStore.getState().setTime(20);
+  usePlayerStore.getState().setPlaying(true);
+  const cut = { ...applyOps(timeline, [{ op: "rippleDelete", start: 5, end: 7 }]), version: "v2" };
+  const saved = { ...current, project: { ...project, branch: "main", branchId, head: "v2" }, timeline: cut };
+  useProjectStore.setState({ current: saved });
+  expect(hasHeldBackUpdate()).toBe(true);
+  const end = source === "local legacy" ? beginBranchRename(PRJ, "main", "Renamed") : undefined;
+  try {
+    useProjectStore.setState({ current: { ...saved, project: { ...saved.project, branch: "Renamed" } } });
+  } finally { end?.(); }
+  expect(consumeBranchRename(PRJ, "main", "Renamed")).toBe(true);
+  expect(useShownCutStore.getState()).toMatchObject({ branch: "Renamed", branchId, head: project.head, timeline });
+  expect(useCaughtUpStore.getState().waiting).toBe(true);
+  expect(usePlayerStore.getState()).toMatchObject({ playing: true, time: 20 });
+  usePlayerStore.getState().setPlaying(false);
+  vi.advanceTimersByTime(SETTLE_MS);
+  expect(useShownCutStore.getState()).toMatchObject({ branch: "Renamed", head: "v2", timeline: cut });
+  expect(usePlayerStore.getState().time).toBeCloseTo(18, 3);
+  expect(consumeBranchRename(PRJ, "main", "Renamed")).toBe(false);
 });
 
 it("clears caught-up state instead of cross-mapping when switching to another version while a save was held", () => {

@@ -290,14 +290,19 @@ export class RenderQueue {
             continue;
           }
         }
-        const owner = render.demandPid ? render.export?.owner ?? render.youtubeUploadId : undefined;
+        // A linked export and a YouTube upload can share this encoder. Either may be cancelled after restart.
+        const owners = new Map<string, Priority>();
+        if (render.demandPid) {
+          if (render.export) owners.set(render.export.owner, Priority.Requested);
+          if (render.youtubeUploadId) owners.set(render.youtubeUploadId, Priority.Requested);
+        }
         // A lost engine can leave an encoder running or already requeued under memory pressure.
         // As with a preempted worker, wait for a full recovery. An orderly shutdown cleared its claim.
         const waitForMemory = render.state === "running" || render.queuePid !== undefined;
-        const queued = this.ctx.repos.renders.put({ ...render, state: "queued", progress: 0, queuePid: process.pid, ...(owner && { demandPid: process.pid }) });
+        const queued = this.ctx.repos.renders.put({ ...render, state: "queued", progress: 0, queuePid: process.pid, ...(owners.size && { demandPid: process.pid }) });
         this.ctx.db.afterCommit(() => {
           this.ctx.log(`[render] recovered render=${logId(queued.id)} project=${logId(queued.projectId)} outcome=queued reason=worker_gone`);
-          if (owner) this.owners.set(queued.id, new Map([[owner, Priority.Requested]]));
+          if (owners.size) this.owners.set(queued.id, owners);
           this.queue.push({ ...jobFor(queued), waitForMemory });
         });
       }
@@ -458,14 +463,31 @@ export class RenderQueue {
     return render.key.endsWith(ASSEMBLY_REVISION) && render.previewContentKey === this.contentKeyOf(render, project);
   }
 
-  private available(render: Render): boolean {
+  private available(render: Render, expectedSize?: number): boolean {
     if (render.state !== "done" || !render.path) return false;
     try {
       const file = statSync(join(this.ctx.paths.renders(render.projectId), render.path), { throwIfNoEntry: false });
-      return !!file?.isFile() && file.size > 0;
+      return !!file?.isFile() && file.size > 0 && (expectedSize === undefined || file.size === expectedSize);
     } catch {
       return false;
     }
+  }
+
+  /** Multiple versions can share an output file. Withdraw every copy from both render caches. */
+  invalidateOutput(projectId: string, path: string, unverifiedSize?: number) {
+    this.ctx.db.transaction(() => {
+      const matches = this.ctx.repos.renders.select(
+        "project_id = ? AND state = 'done' AND json_extract(json, '$.path') = ?", [projectId, path]);
+      // Older uploads saved only a size. A missing stamp alone doesn't mean a separate
+      // export failed. Keep its file available by id, outside both cache lookups.
+      const unverified = unverifiedSize !== undefined && matches[0] && this.available(matches[0], unverifiedSize);
+      for (const match of matches) {
+        const render = this.ctx.repos.renders.put(unverified
+          ? { ...match, key: match.id, previewContentKey: undefined }
+          : { ...match, state: "failed", path: null, error: "The rendered video changed or is missing. Render the video again." });
+        this.ctx.bus.publish({ type: "render.updated", projectId, render });
+      }
+    }, "immediate")();
   }
 
   private cachedPreview(contentKey: string): Render | undefined {

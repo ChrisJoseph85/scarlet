@@ -44,8 +44,13 @@ export function reuseRows<T extends { id: string }>(previous: T[], incoming: T[]
 export function mergeSinceLoad<T extends { id: string }>(snapshot: T[], base: T[], live: T[]): T[] {
   if (base === live) return snapshot;
   const before = new Map(base.map(item => [item.id, item]));
-  const newer = new Map(live.filter(item => item !== before.get(item.id)).map(item => [item.id, item]));
-  const result = snapshot.map(item => {
+  const newer = new Map<string, T>();
+  for (const item of live) {
+    if (item !== before.get(item.id)) newer.set(item.id, item);
+    before.delete(item.id);
+  }
+  // Any ids left in before were removed while the snapshot was being read.
+  const result = snapshot.filter(item => !before.has(item.id)).map(item => {
     const update = newer.get(item.id);
     newer.delete(item.id);
     return update ?? item;

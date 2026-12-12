@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, renameSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, renameSync, unlinkSync } from "node:fs";
 import { realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -79,8 +79,8 @@ export function releaseUrlImport(ctx: Ctx, importId: string): void {
   ctx.db.prepare("UPDATE url_imports SET worker_pid = NULL WHERE id = ? AND worker_pid = ?").run(importId, process.pid);
 }
 
-function deleteUrlImport(ctx: Ctx, importId: string, worker: number | null = process.pid): void {
-  ctx.db.prepare("DELETE FROM url_imports WHERE id = ? AND worker_pid IS ?").run(importId, worker);
+function deleteUrlImport(ctx: Ctx, importId: string, worker: number | null = process.pid) {
+  return ctx.db.prepare("DELETE FROM url_imports WHERE id = ? AND worker_pid IS ?").run(importId, worker).changes;
 }
 
 type ImportPolicy = Awaited<ReturnType<typeof importTranscriptionPolicy>>;
@@ -132,7 +132,15 @@ function runUrlImport(ctx: Ctx, job: PersistedUrlImport, signal?: AbortSignal, i
     // Keep the exact latest revision for a connected retry. An ordinary Cancel must not restart at launch.
     const handoff = error instanceof HttpError && error.code === "download_cancelled" && [...waiting].some(s => !s.aborted);
     if (ctx.shutdown.aborted || handoff) releaseUrlImport(ctx, job.importId);
-    else deleteUrlImport(ctx, job.importId);
+    else ctx.db.transaction(() => {
+      // Once the revision is discarded, its prefix can never be resumed. Remove it before
+      // another engine can reuse the same import id and start writing a new download.
+      if (!deleteUrlImport(ctx, job.importId)) return;
+      try { unlinkSync(join(ctx.paths.media(job.projectId), `.url-${job.importId}.part`)); }
+      catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") ctx.log(`[ingest] couldn't remove the partial download for ${logId(job.importId)}`);
+      }
+    }, "immediate")();
     throw error;
   }).finally(() => {
     if (map.get(key) === running) map.delete(key);
@@ -1086,6 +1094,10 @@ export async function removeProjectMedia(ctx: Ctx, projectId: string, id: string
     else if (media.status !== "failed") throw conflict("media_readable", `Scarlet read ${media.name}, and can only remove a file it couldn’t read.`);
     // A clip placed while the file was still being added plays only with the file, in every version that has it.
     if (ctx.repos.versions.usesMedia(projectId, id)) throw conflict("media_in_use", `${media.name} is in the video or its history, so it can’t be removed.`);
+    // Repeated links and copies from older transfers can share a recording and its audio analysis.
+    const shared = Boolean(ctx.db.prepare(
+      "SELECT 1 FROM media WHERE project_id = ? AND id <> ? AND json_extract(json, '$.path') = ?").get(projectId, id, media.path));
+    if (shared && !isLinkedMedia(media) && intent !== "unreadable") throw conflict("media_shared", "Another video in this project uses the same file.");
     const original = !isLinkedMedia(media) && fileInDirectory(ctx.paths.media(projectId), media.path);
     if (original && hasDependentMediaLinks(ctx, projectId, original)) {
       throw conflict("media_shared", `Another recording links to ${media.name}. Locate that recording elsewhere before removing this file.`);
@@ -1102,9 +1114,9 @@ export async function removeProjectMedia(ctx: Ctx, projectId: string, id: string
       const title = quote(clip(request.context.message ?? request.instruction, 80));
       throw conflict("media_busy", `The queued request ${title} uses ${media.name}. Wait for it to finish or remove the request first.`);
     }
-    return media;
+    return { media, shared };
   };
-  const media = removable();
+  const { media } = removable();
   if (intent === "unreadable") {
     for (const task of ctx.repos.tasks.runningTranscriptions(projectId, id)) {
       ctx.db.transaction(() => cancelTask(ctx, task), "immediate")();
@@ -1120,15 +1132,22 @@ export async function removeProjectMedia(ctx: Ctx, projectId: string, id: string
   const tracks = [...new Map([media.audioTrack, ...(media.audioStreams ?? []).map(s => s.index), "all" as const]
     .map(audioTrack => ({ ...media, audioTrack }))
     .map(heard => [JSON.stringify(heardAudioKey(heardAudio(heard))), heard] as const)).values()];
-  const named = (await Promise.all([everyWaveform(ctx, projectId, id), ...tracks.flatMap(heard => [
-    sourcePreviews.filesOf(ctx, heard), sourceFile && savedSpeakerTurns(ctx, projectId, heard),
-    sourceFile && emissionStorePaths(ctx, projectId, sourceFile, mediaFilePath(ctx.paths.media(projectId), media), heardAudio(heard)).catch(() => [])])])).flat();
+  const [waveforms, previews, audio] = await Promise.all([
+    everyWaveform(ctx, projectId, id),
+    Promise.all(tracks.map(heard => sourcePreviews.filesOf(ctx, heard))),
+    Promise.all(tracks.flatMap(heard => [
+      sourceFile && savedSpeakerTurns(ctx, projectId, heard),
+      sourceFile && emissionStorePaths(ctx, projectId, sourceFile, mediaFilePath(ctx.paths.media(projectId), media), heardAudio(heard)).catch(() => []),
+    ])),
+  ]);
   // Claim a managed video before committing. A failed rename leaves the row intact, and a failed commit
   // restores the file. A crash after commit leaves a .part file for the normal leftovers sweep.
   let claimed: string | undefined;
+  let keepOriginal = false;
   try {
     ctx.db.transaction(() => {
-      const current = removable();
+      const { media: current, shared } = removable();
+      keepOriginal = shared;
       if (current.path !== media.path || current.storage !== media.storage) throw conflict("media_changed", "This file changed. Refresh and try again.");
       if (intent !== "unreadable" && !isLinkedMedia(media)) {
         if (!libraryOriginal) throw conflict("media_changed", "This video moved. Refresh All media and try again.");
@@ -1149,7 +1168,8 @@ export async function removeProjectMedia(ctx: Ctx, projectId: string, id: string
   }
   if (isLinkedMedia(media)) syncLinkedMediaAllowlist(ctx);
   ctx.log(`[media] ${id} removed from ${projectId}: "${media.name.slice(0, 80)}"`);
-  // The file is out of the project either way. A linked original on disk is never deleted; a library copy that can't be deleted now goes with the next sweep of leftovers.
-  await Promise.all([claimed ?? libraryOriginal, ...new Set(named)]
+  // Waveforms and private previews belong to the removed id. The audio analysis belongs to the file.
+  const files = [...waveforms, ...previews.flat(), ...(keepOriginal ? [] : [claimed ?? libraryOriginal, ...audio.flat()])];
+  await Promise.all([...new Set(files)]
     .map(path => path && rm(path, { recursive: true, force: true }).catch(error => ctx.log(`[media] ${id} left ${path} behind: ${errorMessage(error)}`))));
 }

@@ -3495,7 +3495,7 @@ export function Workspace() {
       usePlayerStore.getState().setTime(pending.time, true);
     }
     clampRestored.current = pending.time > 0 ? { branch: activeBranch, time: pending.time } : undefined;
-  }, [current.id, activeBranch, listening, reviewingEdit, suggestion]);
+  }, [current.id, activeBranch, current.project.branchId, listening, reviewingEdit, suggestion]);
   // If a previously visited version grew shorter while the editor was on another version, clamp its restored playhead
   // once its timeline finishes loading.
   useLayoutEffect(() => {
@@ -3508,7 +3508,7 @@ export function Workspace() {
       const lastFrame = Math.max(0, (Math.ceil(cutDuration * fps - 1e-6) - 1) / fps);
       usePlayerStore.getState().setTime(lastFrame, true);
     }
-  }, [activeBranch, source, head, timeline?.version, cutDuration, fps]);
+  }, [activeBranch, current.project.branchId, source, head, timeline?.version, cutDuration, fps]);
   // A time goes in the message's own words (the editor's decision, 2026-11-24). A press, a scrub, a skip or a pause only
   // moves the video. Shift + click on the timeline, or N, puts that moment's time into the words where the cursor is, and
   // Shift + drag a stretch (`markRange`). The first time of a new edit is also where it is aimed, to the frame; a message

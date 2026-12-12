@@ -95,6 +95,7 @@ describe("version switching playhead behavior in SimpleWorkspace", () => {
 
   function setupWorkspace(opts?: {
     headNull?: boolean;
+    branchId?: string;
     branches?: Array<{ name: string; head: string | null; aspect?: "16:9" | "9:16"; duration?: number }>;
   }) {
     const db = buildDb();
@@ -154,7 +155,7 @@ describe("version switching playhead behavior in SimpleWorkspace", () => {
       return { project: cur.project, timeline: tl, media: cur.media };
     });
 
-    const project = { ...baseProject, branch: "main", head: mainHead, settings: mainSettings };
+    const project = { ...baseProject, branch: "main", branchId: opts?.branchId, head: mainHead, settings: mainSettings };
     const data: ProjectData = {
       id: PRJ,
       project,
@@ -248,6 +249,36 @@ describe("version switching playhead behavior in SimpleWorkspace", () => {
     expect(useProjectStore.getState().current?.project.branch).toBe("main");
     expect(usePlayerStore.getState().time).toBe(45);
     expect(player.element()?.currentTime).toBe(45);
+  });
+
+  it("starts a replacement mix at zero after reconnecting, even with the same name and timeline", async () => {
+    setupWorkspace({ branchId: "original" });
+    await renderWorkspace();
+    await act(async () => { player.seek(45, true); });
+    expect(player.element()?.currentTime).toBe(45);
+    // A linked editor deleted and recreated the mix while this window was away.
+    const current = useProjectStore.getState().current!;
+    await act(async () => {
+      useProjectStore.setState({ current: { ...current, project: { ...current.project, branchId: "replacement" } } });
+    });
+    expect(usePlayerStore.getState().time).toBe(0);
+    expect(player.element()?.currentTime).toBe(0);
+  });
+
+  it("keeps playback going when another computer renames the active mix", async () => {
+    setupWorkspace({ branchId: "original" });
+    await renderWorkspace();
+    await act(async () => {
+      player.seek(45, true);
+      player.play();
+    });
+    expect(usePlayerStore.getState().playing).toBe(true);
+    const current = useProjectStore.getState().current!;
+    await act(async () => {
+      useProjectStore.setState({ current: { ...current, project: { ...current.project, branch: "Renamed" } } });
+    });
+    expect(usePlayerStore.getState().playing).toBe(true);
+    expect(usePlayerStore.getState().time).toBe(45);
   });
 
   it("starts at 0:00 when creating a new version before any edit (head: null on source footage)", async () => {

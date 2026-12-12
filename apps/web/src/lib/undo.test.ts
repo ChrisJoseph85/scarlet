@@ -112,6 +112,73 @@ it("leaves a revision still at work running when its version has been applied si
   expect(api.cancelTask).not.toHaveBeenCalled();
 });
 
+it.each(["ready", "approved"] as const)("checks a replacement pass that becomes %s while Undo stops the revision", async state => {
+  recordUndo({ kind: "revision", projectId: "prj", taskId: "task_call" });
+  const revert = vi.fn(async () => {});
+  const tasks = [task("task_call", "running", { changeId: "pass", cutIndex: 3 })];
+  let changes = [change("pass", "revising")];
+  vi.mocked(api.cancelTask).mockImplementationOnce(async id => {
+    changes = [change("pass", "rejected", { replacedBy: "pass_v2" }), change("pass_v2", state, { taskId: id })];
+    return { task: task(id, "cancelled") };
+  });
+  const step = await undoLast("prj", { changes, tasks }, revert, undefined, { getProject: () => ({ changes, tasks }) });
+  expect(revert).not.toHaveBeenCalled();
+  if (state === "approved") {
+    expect(step).toBeUndefined();
+    expect(useUndoStore.getState().error?.text).toContain("has been applied since");
+    expect(api.rejectChange).not.toHaveBeenCalled();
+    expect(api.reopenChange).not.toHaveBeenCalled();
+  } else {
+    expect(step).toMatchObject({ taskId: "task_call" });
+    expect(api.rejectChange).toHaveBeenCalledWith("pass_v2", "Taken back with Undo.");
+    expect(api.reopenChange).toHaveBeenCalledWith("pass");
+  }
+});
+
+it("restores the prior pass when its replacement arrives before the link to it", async () => {
+  recordUndo({ kind: "revision", projectId: "prj", taskId: "run" });
+  const original = change("pass", "revising");
+  const successor = change("next", "ready", { taskId: "run" });
+  const run = task("run", "running", { changeId: original.id, cutIndex: 3 }, { changeIds: [successor.id] });
+  const project = { changes: [original, successor], tasks: [run] };
+  vi.mocked(api.cancelTask).mockResolvedValueOnce({ task: { ...run, state: "cancelled" } });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [
+    successor, { ...original, state: "rejected", replacedBy: successor.id },
+  ] });
+  expect(await undoLast("prj", project, noRevert, undefined, { getProject: () => project })).toMatchObject({ taskId: "run" });
+  expect(api.rejectChange).toHaveBeenCalledWith("next", "Taken back with Undo.");
+  expect(api.reopenChange).toHaveBeenCalledExactlyOnceWith("pass");
+});
+
+it("reopens the pass from before the request when the same revision saved twice", async () => {
+  recordUndo({ kind: "revision", projectId: "prj", taskId: "run" });
+  const changes = [
+    change("next", "ready", { taskId: "run" }),
+    change("intermediate", "rejected", { taskId: "run", replacedBy: "next" }),
+    change("pass", "rejected", { replacedBy: "intermediate" }),
+  ];
+  const tasks = [task("run", "done", { changeId: "pass" }, { changeIds: ["intermediate", "next"] })];
+  expect(await undoLast("prj", { changes, tasks }, noRevert)).toMatchObject({ taskId: "run" });
+  expect(api.rejectChange).toHaveBeenCalledExactlyOnceWith("next", "Taken back with Undo.");
+  expect(api.reopenChange).toHaveBeenCalledExactlyOnceWith("pass");
+});
+
+it("leaves a revision available to undo if the editor changes mixes while stopping it", async () => {
+  recordUndo({ kind: "revision", projectId: "prj", taskId: "task_r" });
+  const project = { changes: [change("old", "approved", { taskId: "task_r" })], tasks: [task("task_r", "running")] };
+  const revert = vi.fn(async () => {});
+  let here = true;
+  vi.mocked(api.cancelTask).mockImplementationOnce(async id => {
+    here = false;
+    return { task: task(id, "cancelled") };
+  });
+  expect(await undoLast("prj", project, revert, undefined, { getProject: () => here ? project : undefined })).toBeUndefined();
+  expect(revert).not.toHaveBeenCalled();
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ taskId: "task_r" });
+  expect(useUndoStore.getState().notice).toBeUndefined();
+  expect(useUndoStore.getState().undoing).toBeUndefined();
+});
+
 it("takes a call's Keep back through the page that holds its pass, not the Keep before it, and says the page's reason when it can't", async () => {
   recordUndo({ kind: "keep", word: "Keep", projectId: "prj", threadId: "thr", refs: [{ changeId: "chg", spot: 0 }], edit: { changeId: "chg", spot: 0 } });
   recordUndo({ kind: "call", word: "Keep", projectId: "prj", changeId: "pass", index: 2 });
@@ -290,6 +357,95 @@ it("shows a request ⌘Z stopped as stopped at once, and takes out what it saved
     { getProject: () => ({ changes, tasks: [] }), onTaskUpdated });
   expect(onTaskUpdated).toHaveBeenCalledWith(expect.objectContaining({ id: "task_r", state: "cancelled" }));
   expect(revert).toHaveBeenCalledExactlyOnceWith("ver_late");
+});
+
+it("recovers a save reported by Stop before it arrives over the live connection", async () => {
+  recordUndo({ kind: "revision", projectId: "prj", taskId: "run" });
+  const revert = vi.fn(async () => {});
+  const project = { changes: [], tasks: [task("run", "running")] };
+  vi.mocked(api.cancelTask).mockResolvedValueOnce({ task: task("run", "cancelled", {}, { changeIds: ["late"] }) });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [
+    change("unrelated", "approved", { taskId: "other" }), change("late", "approved", { taskId: "run" }),
+  ] });
+  expect(await undoLast("prj", project, revert, undefined, { getProject: () => project })).toMatchObject({ taskId: "run" });
+  expect(revert).toHaveBeenCalledExactlyOnceWith("ver_late");
+});
+
+it("undoes only the finished revision’s own saves when it also reported another request’s edit", async () => {
+  recordUndo({ kind: "revision", projectId: "prj", taskId: "run" });
+  const own = change("mine", "approved", { taskId: "run" });
+  const shared = change("shared", "approved", { taskId: "other" });
+  const project = { changes: [own], tasks: [task("run", "done", {}, { changeIds: ["mine", "shared"] })] };
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [shared, own] });
+  const revert = vi.fn(async () => {});
+  expect(await undoLast("prj", project, revert)).toMatchObject({ taskId: "run" });
+  expect(revert).toHaveBeenCalledExactlyOnceWith("ver_mine");
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toBeUndefined();
+});
+
+it("keeps a pass that was applied while Undo recovered a missing save", async () => {
+  recordUndo({ kind: "revision", projectId: "prj", taskId: "run" });
+  const original = change("pass", "rejected", { replacedBy: "late" });
+  const tasks = [task("run", "running", { changeId: original.id })];
+  const pending = change("late", "ready", { taskId: "run" });
+  let project = { changes: [original], tasks };
+  vi.mocked(api.cancelTask).mockResolvedValueOnce({ task: task("run", "cancelled", {}, { changeIds: ["late"] }) });
+  vi.spyOn(api, "changes").mockImplementationOnce(async () => {
+    project = { changes: [original, { ...pending, state: "approved" }], tasks };
+    return { changes: [original, pending] };
+  });
+  expect(await undoLast("prj", project, noRevert, undefined, { getProject: () => project })).toBeUndefined();
+  expect(api.rejectChange).not.toHaveBeenCalled();
+  expect(api.reopenChange).not.toHaveBeenCalled();
+  expect(useUndoStore.getState().error?.text).toContain("has been applied since");
+});
+
+it("takes back saves through the automatic attempt Stop reached, leaving later retries alone", async () => {
+  recordUndo({ kind: "revision", projectId: "prj", taskId: "run" });
+  const project = { changes: [], tasks: [task("run", "running")] };
+  const stopped = task("last", "cancelled", {}, { resumeRootId: "run", reconnects: 2, changeIds: ["second"] });
+  vi.mocked(api.cancelTask).mockResolvedValueOnce({ task: stopped });
+  vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [
+    task("run", "failed", {}, { retryTaskId: "middle" }),
+    task("middle", "failed", {}, { resumeRootId: "run", reconnects: 1, retryTaskId: "last", changeIds: ["first"] }),
+    { ...stopped, retryTaskId: "manual" }, task("manual", "running"),
+  ] });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [
+    change("first", "approved", { taskId: "middle" }),
+    change("second", "approved", { taskId: "last", createdAt: "2026-11-18T10:05:00Z" }),
+    change("new", "approved", { taskId: "manual" }),
+  ] });
+  const revert = vi.fn(async () => {});
+  const onTaskUpdated = vi.fn();
+  await undoLast("prj", project, revert, undefined, { getProject: () => project, onTaskUpdated });
+  expect(revert.mock.calls).toEqual([["ver_second"], ["ver_first"]]);
+  expect(api.cancelTask).toHaveBeenCalledExactlyOnceWith("run", false, true);
+  expect(onTaskUpdated).toHaveBeenCalledWith(stopped);
+});
+
+it("keeps Undo available until all reported saves can be recovered, even after cancellation", async () => {
+  recordUndo({ kind: "revision", projectId: "prj", taskId: "run" });
+  const saved = change("known", "approved", { taskId: "run" });
+  const project = { changes: [saved], tasks: [task("run", "running")] };
+  vi.mocked(api.cancelTask).mockResolvedValueOnce({ task: task("run", "cancelled", {}, { changeIds: ["known", "late"] }) });
+  const read = vi.spyOn(api, "changes").mockResolvedValueOnce({ changes: [saved] })
+    .mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce({ changes: [
+      saved, change("late", "approved", { taskId: "run", createdAt: "2026-11-18T10:05:00Z" }),
+    ] });
+  const revert = vi.fn(async () => {});
+  const undo = () => undoLast("prj", project, revert, undefined, {
+    getProject: () => project, onTaskUpdated: t => { project.tasks = [t]; },
+  });
+  for (let i = 0; i < 2; i++) {
+    expect(await undo()).toBeUndefined();
+    expect(revert).not.toHaveBeenCalled();
+    expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ taskId: "run" });
+    expect(useUndoStore.getState().notice).toBeUndefined();
+  }
+  expect(await undo()).toMatchObject({ taskId: "run" });
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(api.cancelTask).toHaveBeenCalledTimes(1);
+  expect(revert.mock.calls).toEqual([["ver_late"], ["ver_known"]]);
 });
 
 it("says each kind of step in its own words, while it is taken back and once it has been", () => {

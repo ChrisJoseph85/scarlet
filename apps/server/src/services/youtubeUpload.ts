@@ -1,4 +1,5 @@
 /** YouTube's resumable upload protocol. The caller owns the job, its saved session and the render. */
+import type { BigIntStats } from "node:fs";
 import { open } from "node:fs/promises";
 import type { YouTubePublishRequest } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
@@ -14,7 +15,8 @@ const FINAL_CHECK_MS = 5000;
 
 interface UploadOptions {
   channelId?: string;
-  filePath: string;
+  filePath?: string;
+  fileStamp?: string;
   fileSize: number;
   title: string;
   description: string;
@@ -223,6 +225,10 @@ async function checkSavedSession(ctx: Ctx, sessionUri: string, opts: UploadOptio
   }
 }
 
+export function uploadFileStamp(info: BigIntStats): string {
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+}
+
 export async function uploadVideoResumable(ctx: Ctx, opts: UploadOptions): Promise<void> {
   const made = (videoId: string) => {
     opts.onProgress(opts.fileSize, opts.fileSize);
@@ -248,19 +254,31 @@ export async function uploadVideoResumable(ctx: Ctx, opts: UploadOptions): Promi
           "Your previous YouTube upload session expired before Scarlet could confirm whether the video finished. Check YouTube Studio before uploading again.",
         );
       }
-      ctx.log("[youtube] saved upload session expired: starting a fresh upload session");
       sessionUri = undefined;
-      opts.onSessionUri(undefined);
     }
   }
 
+  // Older uploads recorded only a length. Even a replacement of exactly that size could be
+  // a different video. Recover a finished link above, but never send unverified bytes.
+  if (!opts.fileStamp) throw new HttpError(409, "render_changed",
+    "Scarlet can’t verify the video for this older upload. Start a new YouTube upload.");
+  if (opts.sessionUri && !sessionUri) {
+    ctx.log("[youtube] saved upload session expired: starting a fresh upload session");
+    opts.onSessionUri(undefined);
+  }
+  const changed = () => new HttpError(409, "render_changed",
+    "The exported video changed or is missing. Start a new YouTube upload.");
+  if (!opts.filePath) throw changed();
   if (!sessionUri) {
     ({ sessionUri, accessToken } = await startSession(ctx, opts, accessToken));
     opts.onSessionUri(sessionUri);
   }
 
   const chunkBytes = Math.max(256 * 1024, ctx.options.youtube?.uploadChunkBytes ?? DEFAULT_CHUNK_BYTES);
-  const fh = await open(opts.filePath, "r");
+  const fh = await open(opts.filePath, "r").catch(error => {
+    if (error.code === "ENOENT") throw changed();
+    throw error;
+  });
   const buffer = Buffer.allocUnsafe(Math.min(chunkBytes, opts.fileSize));
   // A server that repeatedly drops the same bytes must not keep an upload running forever.
   let furthest = offset;
@@ -285,6 +303,9 @@ export async function uploadVideoResumable(ctx: Ctx, opts: UploadOptions): Promi
       const remaining = opts.fileSize - offset;
       const toRead = Math.min(buffer.length, remaining);
       const { bytesRead } = await fh.read(buffer, 0, toRead, offset);
+      // Check the opened file after each read, including the first and any retries at a new offset.
+      const info = await fh.stat({ bigint: true });
+      if (uploadFileStamp(info) !== opts.fileStamp || Number(info.size) !== opts.fileSize) throw changed();
       if (bytesRead <= 0) throw new HttpError(500, "render_truncated", "The exported video file ended unexpectedly.");
       const chunk = buffer.subarray(0, bytesRead);
       const endByte = offset + bytesRead - 1;
