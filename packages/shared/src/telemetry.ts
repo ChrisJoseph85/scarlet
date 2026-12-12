@@ -28,6 +28,7 @@ export const FAILURE_REASONS = [
   "timeout",
   "interrupted",
   "crashed",
+  "check_incomplete",
   "transcription_model_missing",
   "media_unreadable",
   "file_access",

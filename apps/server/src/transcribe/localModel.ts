@@ -3,7 +3,7 @@ import type { LocalModelStatus } from "@scarlet/shared";
 import { createHash } from "node:crypto";
 import { constants, createWriteStream, lstatSync, readFileSync, statSync, type WriteStream } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { isSea } from "node:sea";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -98,6 +98,13 @@ function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
 
 function usableExecutable(file: string): boolean {
   return usableFile(file, process.platform === "win32" ? constants.R_OK : constants.X_OK);
+}
+
+/** Only pair Linux's optimized executable with the portable build from the same bundle. */
+export function portableWhisperCli(binary: string): string | undefined {
+  if (process.platform !== "linux" || basename(dirname(binary)) !== "whisper-cpu" || basename(binary) !== "whisper-cli") return;
+  const portable = join(dirname(dirname(binary)), "whisper-cli");
+  if (usableExecutable(portable)) return portable;
 }
 
 /**

@@ -11,6 +11,7 @@ import { AREA_HOLDS_AT, AREA_PICTURE_CHANGE, AREA_SIDES, SHOW_EDGE_HEIGHT, SHOW_
   type AreaBox, type AreaSide, type HeldArea, type ShowArea, type TaskAttempt } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest, notFound } from "../errors.js";
+import { taskFailureReason } from "../telemetry/failureReason.js";
 import { waitFor } from "../events.js";
 import { taskCapabilities, areaAt, wholePicture } from "@scarlet/shared";
 import { atomicWriteFile, errorMessage, rememberLast } from "../util.js";
@@ -153,6 +154,16 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
   ctx.db.transaction(() => {
     // Reading the frame can outlive a cancelled check. Verify the attempt again at the write.
     const task = requireActiveAttempt(ctx, attempt, media.projectId);
+    // Reject a mismatched answer here, while the check can still correct it. Never let a
+    // one-frame check replace or remove a different frame and then fail at completion.
+    if (task?.kind === "area_check") {
+      const target = task.context.areaCheck;
+      if (!target || target.mediaId !== media.id || rows.length !== 1 || rows[0]!.at !== target.at || edit.remove?.length) {
+        throw badRequest("wrong_check_frame", target
+          ? `Save just the area for ${target.mediaId} at ${target.at} s with no removals.`
+          : "This check has no frame to save.");
+      }
+    }
     for (const at of edit.remove ?? []) ctx.db.prepare("DELETE FROM show_areas WHERE media_id = ? AND abs(at - ?) < 0.0005").run(media.id, at);
     for (const row of rows) {
       ctx.db.prepare("DELETE FROM show_areas WHERE media_id = ? AND abs(at - ?) < 0.0005").run(media.id, row.at);
@@ -190,8 +201,9 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
     ctx.log(`[show-area] ${media.id}: ${state.error ? "its edges couldn’t be read" : `its edges weren’t read within ${humanDuration(Math.min(opts.waitMs, 240_000))}`}, so no frames are asked about for ${asker.id}`);
     return { asked: 0, answered: 0, waiting: 0 };
   }
-  const live = ctx.repos.tasks.select("project_id = ? AND kind = 'area_check' AND state NOT IN ('done', 'failed', 'cancelled')", [media.projectId])
+  const liveChecks = () => ctx.repos.tasks.select("project_id = ? AND kind = 'area_check' AND state NOT IN ('done', 'failed', 'cancelled')", [media.projectId])
     .filter(task => task.context.areaCheck?.mediaId === media.id);
+  const live = liveChecks();
   const watched = [...live];
   let asked = 0;
   // One look serves the frames near it in a stretch: a second within a few minutes of one being looked at starts none.
@@ -220,7 +232,9 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
       const stretch = state.unset.find(([from, to]) => second >= from - 1e-6 && second < to + 1e-6);
       if (taken.some(other => Math.abs(other - second) < NEAR && (!stretch || (other >= stretch[0] && other < stretch[1])))) continue;
       taken.push(second);
-      const at = Math.round(second * 100) / 100;
+      // Rounding the last few milliseconds up can ask for a frame past the recording.
+      const last = Math.max(0, Math.ceil((media.duration ?? 0) * 100) - 1);
+      const at = Math.min(Math.round(second * 100), last) / 100;
       watched.push(createTask(ctx, { projectId: media.projectId, kind: "area_check", agent: asker.agent, model: asker.model, effort: asker.effort, fast: asker.fast,
         serviceTier: asker.serviceTier, instruction: `What viewers may see of ${media.name ?? media.id} at ${at} s`, context: { checksTaskId: asker.id, ...(asker.context.branch && { branch: asker.context.branch }), areaCheck: { mediaId: media.id, at } },
         createdBy: asker.createdBy }));
@@ -230,6 +244,22 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
   if (!state.areas.length) {
     if (!live.length) start(opts.seconds, 1);
     await settle();
+    // The entire recording depends on this first answer. Give an empty result or a
+    // crashed worker one more try within the original wait, never a second batch.
+    const first = !live.length && watched[0] ? ctx.repos.tasks.get(watched[0].id) : undefined;
+    if (first?.state === "failed" && !first.interrupted && Date.now() < deadline) {
+      const reason = taskFailureReason(first);
+      if (reason === "check_incomplete" || reason === "crashed") {
+        ctx.db.transaction(() => {
+          const parent = ctx.repos.tasks.get(asker.id);
+          if (!parent || parent.startedAt !== asker.startedAt || parent.pendingHandOffs ||
+              (parent.state !== "claimed" && parent.state !== "running") || liveChecks().length || saved(ctx, media.id).length) return;
+          taken.length = 0;
+          start([first.context.areaCheck!.at], 1);
+        }, "immediate")();
+        await settle();
+      }
+    }
     // The first crop can start the edge scan here. Give it the time left after the look,
     // keeping the shorter wait for picture changes that can still be read in the background.
     state = await showArea(ctx, media, { waitMs: Math.max(0, Math.min(deadline - Date.now(), 240_000)), changesWaitMs: 5000 });

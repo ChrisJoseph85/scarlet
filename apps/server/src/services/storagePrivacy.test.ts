@@ -119,9 +119,6 @@ it.runIf(process.platform === "win32")("applies owner-only library access to exi
     "}",
   ].join("\n");
   windowsFixture(paths.root, check);
-  // The runner can also give the newly created file to Administrators. Its inherited grants have been checked.
-  rmSync(join(paths.tmp, "new.txt"));
-
   // Reopening a secured library must preserve the file-change stamp used for previews and dialogue evidence.
   const existing = join(paths.root, "existing.txt");
   const stamp = statSync(existing, { bigint: true }).ctimeNs;
@@ -141,14 +138,60 @@ it.runIf(process.platform === "win32")("applies owner-only library access to exi
   expect(windowsAccessFailure(paths)).toMatch(/^The Scarlet library still grants access to another account/);
 });
 
-it.runIf(process.platform === "win32")("refuses an existing database owned by another principal", ({ skip }) => {
-  const paths = new Paths(join(sandbox, "library"));
-  // An ordinary user cannot assign an arbitrary owner. Windows CI runs elevated and exercises this case.
-  const admin = windowsFixture(paths.root, [
+function elevatedWindowsRunner(path: string) {
+  // An ordinary user cannot assign an arbitrary owner. Windows CI runs elevated.
+  return windowsFixture(path, [
     "$principal=[System.Security.Principal.WindowsPrincipal]::new([System.Security.Principal.WindowsIdentity]::GetCurrent())",
     "$principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)",
+  ].join("\n")) === "True";
+}
+
+it.runIf(process.platform === "win32")("reopens a private library created by an elevated Windows session", ({ skip }) => {
+  const paths = new Paths(join(sandbox, "library"));
+  if (!elevatedWindowsRunner(paths.root)) return skip();
+  paths.ensureRoot();
+  openDb(paths.db).close();
+  writeFileSync(join(paths.tmp, "sample.txt"), "fixture");
+  // Reproduce the Windows default-owner policy deterministically, independent of the runner's defaults.
+  windowsFixture(paths.root, [
+    "$ErrorActionPreference='Stop'",
+    "$admins=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')",
+    "foreach ($entry in (Get-ChildItem -LiteralPath $env:SCARLET_TEST_LIBRARY -Force -Recurse)) {",
+    "  $acl=$entry.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Owner)",
+    "  $acl.SetOwner($admins)",
+    "  $entry.SetAccessControl($acl)",
+    "}",
   ].join("\n"));
-  if (admin !== "True") return skip();
+  paths.ensureRoot();
+  windowsFixture(paths.root, [
+    "$ErrorActionPreference='Stop'",
+    "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent().User",
+    "foreach ($entry in (Get-ChildItem -LiteralPath $env:SCARLET_TEST_LIBRARY -Force -Recurse)) {",
+    "  $acl=$entry.GetAccessControl()",
+    "  $rules=$acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])",
+    "  if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $id -or $rules.Count -ne 1 -or !$rules[0].IsInherited -or $rules[0].IdentityReference -ne $id) { throw 'Unexpected owner or grants' }",
+    "}",
+  ].join("\n"));
+  const stamp = statSync(paths.db, { bigint: true }).ctimeNs;
+  paths.ensureRoot();
+  expect(statSync(paths.db, { bigint: true }).ctimeNs).toBe(stamp);
+  openDb(paths.db).close();
+
+  // Even an otherwise identical grant must not be adopted when it was set explicitly.
+  windowsFixture(paths.root, [
+    "$ErrorActionPreference='Stop'",
+    "$file=Join-Path $env:SCARLET_TEST_LIBRARY 'scarlet.db'",
+    "$acl=[System.IO.File]::GetAccessControl($file)",
+    "$acl.SetAccessRuleProtection($true,$true)",
+    "$acl.SetOwner([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))",
+    "[System.IO.File]::SetAccessControl($file,$acl)",
+  ].join("\n"));
+  expect(windowsAccessFailure(paths)).toMatch(/^A Scarlet library item belongs to another account/);
+});
+
+it.runIf(process.platform === "win32")("refuses an administrator-owned database from outside a private Scarlet library", ({ skip }) => {
+  const paths = new Paths(join(sandbox, "library"));
+  if (!elevatedWindowsRunner(paths.root)) return skip();
   mkdirSync(paths.root);
   openDb(paths.db).close();
   windowsFixture(paths.root, [
@@ -158,7 +201,10 @@ it.runIf(process.platform === "win32")("refuses an existing database owned by an
     "$acl.SetOwner([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))",
     "[System.IO.File]::SetAccessControl($file,$acl)",
   ].join("\n"));
-  expect(windowsAccessFailure(paths)).toMatch(/^A Scarlet library item belongs to another account/);
+  // A refusal must not make the same untrusted database eligible on the next launch.
+  for (let launch = 0; launch < 2; launch++) {
+    expect(windowsAccessFailure(paths)).toMatch(/^A Scarlet library item belongs to another account/);
+  }
 });
 
 it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and skips linked storage directories", () => {

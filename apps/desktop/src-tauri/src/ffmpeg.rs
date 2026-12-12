@@ -15,16 +15,19 @@ use crate::util::child_env;
 #[derive(Debug, Clone, Copy)]
 struct PinnedArchive {
     url: &'static str,
+    mirror: Option<&'static str>,
     sha256: &'static str,
 }
 
 const MACOS_ARM64_ARCHIVES: &[PinnedArchive] = &[
     PinnedArchive {
         url: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffmpeg.zip",
+        mirror: None,
         sha256: "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924",
     },
     PinnedArchive {
         url: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffprobe.zip",
+        mirror: None,
         sha256: "fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6",
     },
 ];
@@ -32,16 +35,19 @@ const MACOS_ARM64_ARCHIVES: &[PinnedArchive] = &[
 const MACOS_X86_64_ARCHIVES: &[PinnedArchive] = &[
     PinnedArchive {
         url: "https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffmpeg.zip",
+        mirror: None,
         sha256: "7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4",
     },
     PinnedArchive {
         url: "https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffprobe.zip",
+        mirror: None,
         sha256: "2322438ed2f6319a691291b247d09c69dcaa3a982460d1f269a7e1af335cfdfd",
     },
 ];
 
 const WINDOWS_X86_64_ARCHIVES: &[PinnedArchive] = &[PinnedArchive {
     url: "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip",
+    mirror: Some("https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip"),
     sha256: "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba",
 }];
 
@@ -294,47 +300,89 @@ fn resumes_at(response: &reqwest::Response, offset: usize) -> bool {
         .and_then(|(start, _)| start.parse::<usize>().ok()) == Some(offset)
 }
 
-async fn download_archive(client: &reqwest::Client, url: &str, expected: &str) -> Result<Vec<u8>, String> {
+async fn download_archive(
+    client: &reqwest::Client,
+    url: &str,
+    mirror: Option<&str>,
+    expected: &str,
+) -> Result<Vec<u8>, String> {
     use reqwest::StatusCode;
     const MAX_BYTES: usize = 256 * 1024 * 1024;
     let mut bytes = Vec::new();
-    for delay in [0, 1, 3] {
+    let mut retry_mirror = false;
+    // Keep the same retry budget. If one host is unreachable, the publisher's
+    // second host serves identical bytes covered by the same SHA-256 pin.
+    for (index, delay) in [0, 1, 3].into_iter().enumerate() {
         if delay > 0 {
             tokio::time::sleep(Duration::from_secs(delay)).await;
         }
-        let mut request = client.get(url);
+        let attempt = index + 1;
+        // The final attempt stays on the mirror only if it served a usable
+        // response. Otherwise the primary can resume its original transfer.
+        let fallback = mirror.filter(|_| index == 1 || retry_mirror);
+        let via = if fallback.is_some() {
+            "mirror"
+        } else {
+            "primary"
+        };
+        let mut request = client.get(fallback.unwrap_or(url));
         if !bytes.is_empty() {
             request = request.header(reqwest::header::RANGE, format!("bytes={}-", bytes.len()));
         }
         let mut response = match request.send().await {
             Ok(response) => response,
             Err(e) => {
-                log::warn!("FFmpeg download connection failed: {e}");
+                let failure = if e.is_timeout() {
+                    "timeout"
+                } else if e.is_connect() {
+                    "connect"
+                } else {
+                    "request"
+                };
+                log::warn!(
+                    "[desktop] ffmpeg-download via={via} attempt={attempt} failure={failure}"
+                );
                 continue;
             }
         };
         match response.status() {
             StatusCode::OK => bytes.clear(),
-            StatusCode::PARTIAL_CONTENT if !bytes.is_empty() && resumes_at(&response, bytes.len()) => {}
+            StatusCode::PARTIAL_CONTENT
+                if !bytes.is_empty() && resumes_at(&response, bytes.len()) => {}
             StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => {
-                bytes.clear();
-                continue;
-            }
-            status if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::TOO_MANY_REQUESTS => {
-                log::warn!("FFmpeg download returned HTTP {status}");
+                log::warn!("[desktop] ffmpeg-download via={via} attempt={attempt} failure=range");
+                if fallback.is_none() {
+                    bytes.clear();
+                }
                 continue;
             }
             status => {
-                log::warn!("FFmpeg download returned HTTP {status}");
-                return Err("Could not download FFmpeg. Check your internet connection and try again.".into());
+                log::warn!(
+                    "[desktop] ffmpeg-download via={via} attempt={attempt} failure=http code={}",
+                    status.as_u16()
+                );
+                if (index < 2 && mirror.is_some())
+                    || status.is_server_error()
+                    || status == StatusCode::REQUEST_TIMEOUT
+                    || status == StatusCode::TOO_MANY_REQUESTS
+                {
+                    continue;
+                }
+                return Err(
+                    "Could not download FFmpeg. Check your internet connection and try again."
+                        .into(),
+                );
             }
         }
+        retry_mirror = fallback.is_some();
         let resumed = !bytes.is_empty();
         if let Some(size) = response.content_length() {
             if size > (MAX_BYTES - bytes.len()) as u64 {
                 return Err("FFmpeg download was larger than expected.".into());
             }
-            bytes.try_reserve_exact(size as usize).map_err(|_| "Not enough memory to download FFmpeg.")?;
+            bytes
+                .try_reserve_exact(size as usize)
+                .map_err(|_| "Not enough memory to download FFmpeg.")?;
         }
         loop {
             match response.chunk().await {
@@ -345,17 +393,25 @@ async fn download_archive(client: &reqwest::Client, url: &str, expected: &str) -
                     bytes.extend_from_slice(&chunk);
                 }
                 Err(e) => {
-                    log::warn!("FFmpeg download interrupted after {} bytes: {e}", bytes.len());
+                    let failure = if e.is_timeout() { "timeout" } else { "read" };
+                    log::warn!("[desktop] ffmpeg-download via={via} attempt={attempt} failure={failure} bytes={}", bytes.len());
                     break;
                 }
                 Ok(None) => match verify_sha256(&bytes, expected) {
-                    Ok(()) => return Ok(bytes),
+                    Ok(()) => {
+                        log::info!("[desktop] ffmpeg-download via={via} attempt={attempt} outcome=verified");
+                        return Ok(bytes);
+                    }
                     Err(_) if resumed => {
+                        log::warn!("[desktop] ffmpeg-download via={via} attempt={attempt} failure=checksum");
                         // A damaged prefix or mismatched mirror must not poison the next attempt.
                         bytes.clear();
                         break;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        log::warn!("[desktop] ffmpeg-download via={via} attempt={attempt} failure=checksum");
+                        return Err(error);
+                    }
                 },
             }
         }
@@ -390,8 +446,7 @@ pub async fn install(home: &Path, resources: Option<&Path>) -> Result<FfmpegStat
         .map_err(|e| format!("Could not create temporary download folder: {e}"))?;
 
     for (idx, archive) in archives.iter().enumerate() {
-        log::info!("downloading FFmpeg archive from {}", archive.url);
-        let bytes = download_archive(&client, archive.url, archive.sha256).await?;
+        let bytes = download_archive(&client, archive.url, archive.mirror, archive.sha256).await?;
 
         let zip_path = work.path().join(format!("archive-{idx}.zip"));
         let mut f = std::fs::File::create(&zip_path)
@@ -472,7 +527,9 @@ mod tests {
         let data = b"abcdefghij";
         let (url, server) = server(vec![("200 OK\r\nContent-Length: 10", data)], Duration::from_millis(80));
         let client = download_client(Duration::from_millis(500)).no_proxy().build().unwrap();
-        let bytes = download_archive(&client, &url, &sha256_hex(data)).await.unwrap();
+        let bytes = download_archive(&client, &url, None, &sha256_hex(data))
+            .await
+            .unwrap();
         assert_eq!(bytes, data);
         assert_eq!(server.join().unwrap().len(), 1);
     }
@@ -485,10 +542,108 @@ mod tests {
         ] {
             let (url, server) = server(vec![("200 OK\r\nContent-Length: 6", b"abc"), reply], Duration::ZERO);
             let client = download_client(Duration::from_secs(2)).no_proxy().build().unwrap();
-            let bytes = download_archive(&client, &url, &sha256_hex(b"abcdef")).await.unwrap();
+            let bytes = download_archive(&client, &url, None, &sha256_hex(b"abcdef"))
+                .await
+                .unwrap();
             assert_eq!(bytes, b"abcdef");
             assert!(server.join().unwrap()[1].contains("range: bytes=3-"));
         }
+    }
+
+    #[tokio::test]
+    async fn unreachable_source_uses_the_verified_mirror() {
+        // No service is listening on this port. Retrying the same source can never succeed.
+        let primary = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/test.zip", primary.local_addr().unwrap());
+        let (mirror, server) = server(
+            vec![("200 OK\r\nContent-Length: 4", b"good")],
+            Duration::ZERO,
+        );
+        drop(primary);
+        let client = download_client(Duration::from_secs(2))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let bytes = download_archive(&client, &url, Some(&mirror), &sha256_hex(b"good"))
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"good");
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mirror_resumes_the_same_pinned_archive() {
+        let (url, primary) = server(
+            vec![("200 OK\r\nContent-Length: 6", b"abc")],
+            Duration::ZERO,
+        );
+        let (mirror, other) = server(
+            vec![(
+                "206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6",
+                b"def",
+            )],
+            Duration::ZERO,
+        );
+        let client = download_client(Duration::from_secs(2))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let bytes = download_archive(&client, &url, Some(&mirror), &sha256_hex(b"abcdef"))
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"abcdef");
+        assert_eq!(primary.join().unwrap().len(), 1);
+        assert!(other.join().unwrap()[0].contains("range: bytes=3-"));
+    }
+
+    #[tokio::test]
+    async fn blocked_mirror_returns_to_the_primary_with_the_existing_prefix() {
+        let (url, primary) = server(
+            vec![
+                ("200 OK\r\nContent-Length: 6", b"abc"),
+                (
+                    "206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6",
+                    b"def",
+                ),
+            ],
+            Duration::ZERO,
+        );
+        let (mirror, other) = server(
+            vec![("403 Forbidden\r\nContent-Length: 0", b"")],
+            Duration::ZERO,
+        );
+        let client = download_client(Duration::from_secs(2))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let bytes = download_archive(&client, &url, Some(&mirror), &sha256_hex(b"abcdef"))
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"abcdef");
+        assert!(primary.join().unwrap()[1].contains("range: bytes=3-"));
+        assert!(other.join().unwrap()[0].contains("range: bytes=3-"));
+    }
+
+    #[tokio::test]
+    async fn blocked_source_does_not_relax_the_checksum_on_the_mirror() {
+        let (url, primary) = server(
+            vec![("403 Forbidden\r\nContent-Length: 0", b"")],
+            Duration::ZERO,
+        );
+        let (mirror, other) = server(
+            vec![("200 OK\r\nContent-Length: 3", b"bad")],
+            Duration::ZERO,
+        );
+        let client = download_client(Duration::from_secs(2))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let error = download_archive(&client, &url, Some(&mirror), &sha256_hex(b"good"))
+            .await
+            .unwrap_err();
+        assert!(error.contains("checksum"), "{error}");
+        assert_eq!(primary.join().unwrap().len(), 1);
+        assert_eq!(other.join().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -500,7 +655,9 @@ mod tests {
             ("404 Not Found\r\nContent-Length: 3", "Could not download"),
         ] {
             let (url, server) = server(vec![(header, b"bad")], Duration::ZERO);
-            let error = download_archive(&client, &url, &sha256_hex(b"good")).await.unwrap_err();
+            let error = download_archive(&client, &url, None, &sha256_hex(b"good"))
+                .await
+                .unwrap_err();
             assert!(error.contains(message), "{error}");
             assert_eq!(server.join().unwrap().len(), 1);
         }
@@ -508,6 +665,13 @@ mod tests {
 
     #[test]
     fn pinned_archives_use_https_and_valid_sha256_digests() {
+        let windows = WINDOWS_X86_64_ARCHIVES[0];
+        let mirror = reqwest::Url::parse(windows.mirror.unwrap()).unwrap();
+        assert_eq!(mirror.scheme(), "https");
+        assert_ne!(
+            mirror.host_str(),
+            reqwest::Url::parse(windows.url).unwrap().host_str()
+        );
         for list in [MACOS_ARM64_ARCHIVES, MACOS_X86_64_ARCHIVES, WINDOWS_X86_64_ARCHIVES] {
             assert!(!list.is_empty());
             for item in list {

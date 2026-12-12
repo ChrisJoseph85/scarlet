@@ -6,7 +6,7 @@ import type { Ctx } from "../context.js";
 import { conflict } from "../errors.js";
 import { FfmpegError } from "../render/ffmpeg.js";
 import { dictationSpeed } from "./dictationSpeed.js";
-import { bundledWhisperModel } from "./localModel.js";
+import { bundledWhisperModel, portableWhisperCli } from "./localModel.js";
 import { elevenLabsConnectionSignal, elevenLabsCredential, elevenLabsWorkspaceRevision, selectedElevenLabsModel } from "./elevenlabsSetup.js";
 import { ElevenLabsProvider } from "./elevenlabs.js";
 import { OpenAIProvider } from "./openai.js";
@@ -179,6 +179,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
       } : undefined;
       provider = new WhisperCppProvider({
         binary: runtime.binary, model, crisperScript: runtime.script,
+        portableBinary: runtime.bundled ? portableWhisperCli(runtime.binary) : undefined,
         skipSilentRecordings: localModel === "whispercpp" || localModel === "crisperwhisper",
         dictationModel: quick ? signal => dictationModelOnDisk(ctx, signal ?? background, background) : undefined,
         onLargeDictation: quick ? ms => dictationSpeedOf(ctx).noteLarge(ms) : undefined,

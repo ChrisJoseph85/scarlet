@@ -1,4 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { restrictWindowsAccess, windowsStartupAccess } from "./privateStorage.js";
 
@@ -37,4 +40,49 @@ it("distinguishes real Windows startup denials from text in a call stack", () =>
   }
   expect(windowsStartupAccess(new Error("at startupFileAccess"), "win32")).toBeUndefined();
   expect(windowsStartupAccess({ code: "ENOENT" }, "win32")).toBeUndefined();
+});
+
+it("only retries Windows owner repair for checked, single-link library entries", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scarlet-repair-"));
+  try {
+    const parent = join(dir, "profile");
+    const root = join(parent, "library");
+    const alias = join(dir, "alias");
+    const file = join(root, "évidence.txt");
+    const other = join(dir, "outside.txt");
+    mkdirSync(root, { recursive: true });
+    symlinkSync(parent, alias, "junction");
+    writeFileSync(file, "fixture");
+    const run = vi.mocked(execFileSync);
+    function request(entry: string) {
+      run.mockClear();
+      const encoded = Buffer.from(entry, "utf16le").toString("base64");
+      run.mockImplementationOnce(() => {
+        throw Object.assign(new Error("private"), { status: 86, stdout: Buffer.from(encoded + "\r\n") });
+      });
+      return encoded;
+    }
+    const checked = request(file);
+    restrictWindowsAccess(root, "Directory");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.lastCall?.[2]).toMatchObject({ input: checked + "\n", env: { SCARLET_REPAIR_OWNERS: "1" } });
+
+    // Windows may give Node the short profile path while PowerShell expands it.
+    request(file);
+    restrictWindowsAccess(join(alias, "library"), "Directory");
+    expect(run).toHaveBeenCalledTimes(2);
+
+    linkSync(file, other);
+    request(file);
+    expect(() => restrictWindowsAccess(root, "Directory")).toThrow(/linked item/);
+    expect(run).toHaveBeenCalledTimes(1);
+    request(other);
+    expect(() => restrictWindowsAccess(root, "Directory")).toThrow(/belongs to another account/);
+    expect(run).toHaveBeenCalledTimes(1);
+    request(file);
+    expect(() => restrictWindowsAccess(root, "Directory", "not a library")).toThrow(/could not verify/);
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

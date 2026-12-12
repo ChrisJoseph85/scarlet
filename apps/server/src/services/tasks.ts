@@ -37,7 +37,7 @@ import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
 import { recordTaskFinished, recordTaskRequested } from "../telemetry/events.js";
-import { taskFailureReason } from "../telemetry/failureReason.js";
+import { MISSING_AREA_RESULT, taskFailureReason } from "../telemetry/failureReason.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 import { applyChoicesWhenDone, applySettledCuts, retireStaleSaves } from "./changes.js";
 import { saveLayers } from "./layerCheck.js";
@@ -491,7 +491,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     body = resolved.fail;
   }
   if (task.kind === "area_check" && body.state === "done" && !areaCheckSaved(ctx, task)) {
-    body = { state: "failed", error: "The screen check ended without saving an area for the requested frame." };
+    body = { state: "failed", error: MISSING_AREA_RESULT };
   }
   if (task.kind === "skill_from_change" && body.state === "done" && !task.resultSkillId) {
     body = { state: "failed", error: "The requested skill was not saved. Request it again from the approved change." };

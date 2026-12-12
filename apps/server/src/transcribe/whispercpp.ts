@@ -72,6 +72,8 @@ export function bundledWhisperOnGpu(platform: string = process.platform, arch: s
 
 /** GPU builds that failed a run the CPU build then finished. Each falls back to the CPU build until the engine restarts. */
 const failedGpu = new Set<string>();
+/** Linux builds whose optimized instructions failed a reading the portable build completed. */
+const failedOptimized = new Set<string>();
 /** CrisperWhisper adapters that can't serve requests (crisperWorker.ts), each run once per window until the engine restarts. */
 const oneShotAdapters = new Set<string>();
 /** whisper-cli builds whose helper failed a reading a run of its own then finished (whisperWorker.ts): each runs once per reading until the engine restarts. */
@@ -142,6 +144,8 @@ export class WhisperCppProvider implements TranscriptionProvider {
     beforeRun?: () => void;
     /** Tried first. A run that fails there, for example without a Vulkan driver, runs again on `binary`. */
     gpuBinary?: string;
+    /** The portable Linux build to try if the selected optimized CPU build crashes. */
+    portableBinary?: string;
     /** Both builds are the bundled whisper-cli, which stays running between readings (whisperWorker.ts). */
     serve?: boolean;
     /** The smaller model that reads a dictation on the CPU build, once it is on this computer. */
@@ -158,7 +162,8 @@ export class WhisperCppProvider implements TranscriptionProvider {
     if (!this.opts.serve || this.opts.crisperScript || signal?.aborted) return;
     const gpu = this.opts.gpuBinary;
     const useGpu = !!gpu && !failedGpu.has(gpu);
-    const binary = useGpu ? gpu : this.opts.binary;
+    const portable = this.opts.portableBinary;
+    const binary = useGpu ? gpu : portable && failedOptimized.has(this.opts.binary) ? portable : this.opts.binary;
     if (oneShotHelpers.has(binary)) return;
     const model = this.opts.warmModel ? await this.opts.warmModel(useGpu)
       : typeof this.opts.model === "string" ? this.opts.model : undefined;
@@ -305,21 +310,27 @@ export class WhisperCppProvider implements TranscriptionProvider {
 
   private async runWhisper(binary: string, model: string | undefined, wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string,
     onProgress?: (fraction: number) => void) {
-    const metal = this.usesMetal();
-    const read = (cpu: boolean) => this.readOnDevice(binary, cpu, model, wav, tmpDir, signal, language, prompt, onProgress);
-    if (!metal) return read(false);
-    if (failedGpu.has(binary)) return read(true);
+    const portable = this.opts.portableBinary;
+    const read = (fallback: boolean) => this.readOnDevice(fallback && portable ? portable : binary, fallback && !portable,
+      model, wav, tmpDir, signal, language, prompt, onProgress);
+    if (!portable && !this.usesMetal()) return read(false);
+    const failed = portable ? failedOptimized : failedGpu;
+    if (failed.has(binary)) return read(true);
     try {
       return await read(false);
     } catch (error) {
       signal?.throwIfAborted();
       // A broken input, a missing model, or a full disk won't improve on CPU.
       if (!localWorkerCrash(error)) throw error;
-      this.opts.log?.("[whisper] The Mac transcription worker stopped. Trying this audio on the CPU.");
+      this.opts.log?.(portable
+        ? "[whisper] The optimized Linux worker stopped. Trying this audio on the portable CPU build."
+        : "[whisper] The Mac transcription worker stopped. Trying this audio on the CPU.");
       const result = await read(true);
       signal?.throwIfAborted();
-      failedGpu.add(binary);
-      this.opts.log?.("[whisper] The CPU finished the reading. Using it until Scarlet restarts.");
+      failed.add(binary);
+      this.opts.log?.(portable
+        ? "[whisper] The portable CPU build finished the reading. Using it until Scarlet restarts."
+        : "[whisper] The CPU finished the reading. Using it until Scarlet restarts.");
       return result;
     }
   }

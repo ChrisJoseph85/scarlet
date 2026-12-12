@@ -10,6 +10,9 @@ import { MODEL_RATE_LIMIT, modelAccessFailure, type FailureReason, type Render, 
  */
 type Rule = readonly [FailureReason, RegExp];
 
+// A normal return without a saved result is distinct from the worker exiting unexpectedly.
+export const MISSING_AREA_RESULT = "The screen check ended without saving an area for the requested frame.";
+
 const HOST_STOPPED: Rule = ["timeout", /^(?:timed out|stalled)\b/i];
 const OUT_OF_DISK: Rule = ["out_of_disk",
   /ENOSPC|no space left|disk (?:is )?full|not enough (?:free )?(?:disk )?space|enough free disk space|insufficient (?:disk |storage )?space/i];
@@ -89,6 +92,7 @@ export function taskFailureReason(task: Pick<Task, "kind" | "error" | "interrupt
   if (early) return early;
   // The host or the engine stopped the run: a quit, a pause, or a worker that went missing while Scarlet stayed open.
   if (task.interrupted) return task.lostWorker ? "crashed" : "interrupted";
+  if (task.kind === "area_check" && task.error === MISSING_AREA_RESULT) return "check_incomplete";
   if (task.kind === "transcribe") return match([...TRANSCRIPTION, ...LAST], error) ?? (/interrupted/i.test(error) ? "interrupted" : "other");
   return modelAccessFailure(error) ?? match([...AGENT, ...LAST], error) ?? (/interrupted/i.test(error) ? "interrupted" : "other");
 }

@@ -8,6 +8,7 @@ import * as ffmpeg from "../render/ffmpeg.js";
 import { whisperWorker } from "./whisperWorker.js";
 import { crisperWorker } from "./crisperWorker.js";
 import { dictationSpeed, SLOW_MS } from "./dictationSpeed.js";
+import { bundledWhisperCli } from "./localModel.js";
 import { effectiveProviderName, getDictationProvider, getTranscriptionProvider, importTranscriptionPolicy, spokenText } from "./index.js";
 
 it("reads what was said in a short recording, without whisper's labels for silence and sounds", () => {
@@ -126,6 +127,57 @@ describe("choosing a transcription provider", () => {
     expect(windows.separateWhisperLane).toBe(false);
     await windows.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} });
     expect(runs.at(-1)!.binary).toBe("C:/app/whisper-gpu/whisper-cli.exe");
+  });
+
+  it("recovers a crashed optimized Linux worker on the portable build for the rest of the batch", async () => {
+    onMachine("linux", "x64");
+    const binary = join(dir, "whisper-cpu", "whisper-cli"), portable = join(dir, "whisper-cli");
+    await mkdir(dirname(binary));
+    for (const file of [binary, portable]) await writeFile(file, "fixture", { mode: 0o755 });
+    const whisperCli = bundledWhisperCli({ SCARLET_BIN_DIR: dir }, true);
+    expect(whisperCli).toBe(binary);
+    const { ctx } = engine({ provider: "whispercpp" }, { whisperCli });
+    const crash = new ffmpeg.FfmpegError("whisper-cli exited with code null", [], "");
+    const serve = vi.spyOn(whisperWorker, "transcribe").mockImplementation(async request => {
+      if (request.binary === binary) throw crash;
+      await writeFile(request.out + ".json", JSON.stringify({ result: { language: "en" }, transcription: [
+        { text: " Hello", offsets: { from: 100, to: 600 }, tokens: [{ text: " Hello", offsets: { from: 120, to: 550 } }] },
+      ] }));
+    });
+    const run = vi.spyOn(ffmpeg, "run").mockRejectedValue(crash);
+    // A whole batch may already have selected its providers when the first worker fails.
+    const batch = Array.from({ length: 4 }, () => getTranscriptionProvider(ctx)!);
+    for (const provider of batch) {
+      const result = await provider.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} });
+      expect(result.segments[0]?.words).toEqual([{ text: "Hello", start: 0.12, end: 0.55 }]);
+      expect(provider.separateWhisperLane).toBe(false);
+    }
+    expect(run.mock.calls.map(([bin]) => bin)).toEqual([binary]);
+    expect(serve.mock.calls.map(([request]) => request.binary)).toEqual([binary, portable, portable, portable, portable]);
+    expect(serve.mock.calls.every(([request]) => request.args.includes("bundled-model.bin"))).toBe(true);
+    const warm = vi.spyOn(whisperWorker, "warm").mockReturnValue(true);
+    ctx.whisperModel.status = vi.fn(async () => ({ state: "ready" as const }));
+    await getTranscriptionProvider(ctx)!.warm!();
+    expect(warm.mock.calls[0]?.[0].binary).toBe(portable);
+  });
+
+  it("keeps Linux's optimized build if neither works and never substitutes a custom executable", async () => {
+    onMachine("linux", "x64");
+    const binary = join(dir, "whisper-cpu", "whisper-cli"), portable = join(dir, "whisper-cli");
+    await mkdir(dirname(binary));
+    await writeFile(portable, "fixture", { mode: 0o755 });
+    const { ctx } = engine({ provider: "whispercpp" }, { whisperCli: binary });
+    const crash = new ffmpeg.FfmpegError("whisper-cli exited with signal SIGILL", [], "");
+    const serve = vi.spyOn(whisperWorker, "transcribe").mockRejectedValue(crash);
+    const run = vi.spyOn(ffmpeg, "run").mockRejectedValue(crash);
+    const read = (source = ctx) => getTranscriptionProvider(source)!.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} });
+    await expect(read()).rejects.toThrow("couldn’t transcribe");
+    run.mockRejectedValueOnce(new ffmpeg.FfmpegError("whisper-cli exited with code 11", [], "failed to read audio file"));
+    await expect(read()).rejects.toThrow("couldn’t transcribe");
+    const custom = engine({ provider: "whispercpp", whisperCppPath: binary, whisperModelPath: "/model" }, { whisperCli: binary });
+    await expect(read(custom.ctx)).rejects.toThrow("couldn’t transcribe");
+    expect(serve.mock.calls.map(([request]) => request.binary)).toEqual([binary, portable, binary]);
+    expect(run.mock.calls.map(([bin]) => bin)).toEqual([binary, portable, binary, binary]);
   });
 
   it.each(["x64", "arm64"])("recovers a crashed bundled Mac worker on CPU and keeps using it for the batch (%s)", async arch => {

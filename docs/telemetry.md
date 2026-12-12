@@ -57,6 +57,7 @@ Every event also carries its capture time, a random UUID for delivery deduplicat
 | `timeout` | The host stopped a run at its time limit or after it went silent |
 | `interrupted` | Scarlet quit, paused or stopped the run before it finished |
 | `crashed` | The agent's tool, a worker or ffmpeg exited without finishing |
+| `check_incomplete` | A picture check finished without saving the requested frame's area |
 | `transcription_model_missing` | No transcription runtime or model was available |
 | `media_unreadable` | A recording couldn't be found, read or decoded |
 | `file_access` | A file operation was blocked by a lock or denied access |

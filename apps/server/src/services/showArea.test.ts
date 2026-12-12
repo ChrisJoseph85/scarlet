@@ -8,6 +8,7 @@ import { ATTEMPT_HEADER, SHOW_EDGE_VERSION, TASK_HEADER, type Task } from "@scar
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
+import { taskFailureReason } from "../telemetry/failureReason.js";
 import { askAreas, editShowAreas, showArea } from "./showArea.js";
 import { completeTask, createTask } from "./tasks.js";
 import type { VideoMedia } from "./pictureReading.js";
@@ -34,7 +35,7 @@ afterAll(async () => { await workspace?.ctx.close(); if (directory) await rm(dir
 
 async function saveAnswer(media: VideoMedia, task: Task, area: number[]) {
   const { ctx } = workspace;
-  const startedAt = new Date().toISOString();
+  const startedAt = task.startedAt ?? new Date().toISOString();
   const running = ctx.repos.tasks.put({ ...task, state: "running", startedAt });
   const response = await workspace.app.request(`/api/projects/${projectId}/media/${media.id}/show-area?wait=0`, {
     method: "POST",
@@ -130,12 +131,81 @@ it.each(["empty", "cancelled", "failed", "old area", "other writer", "wrong fram
     const startedAt = new Date().toISOString();
     const check = ctx.repos.tasks.put({ ...checks()[0]!, state: "running", startedAt });
     if (reason === "other writer") await editShowAreas(ctx, media, existing);
-    if (reason === "wrong frame") await editShowAreas(ctx, media, { set: [{ ...existing.set[0]!, at: 30 }] }, { taskId: check.id, startedAt });
+    if (reason === "wrong frame") {
+      await expect(editShowAreas(ctx, media, { set: [{ ...existing.set[0]!, at: 30 }] }, { taskId: check.id, startedAt })).rejects.toThrow(/10 s/);
+      expect((await showArea(ctx, media, { waitMs: 0 })).areas).toEqual([]);
+    }
     if (reason === "cancelled" || reason === "failed") ctx.repos.tasks.put({ ...check, state: reason });
-    else expect(completeTask(ctx, check, { state: "done" })).toMatchObject({ state: "failed", error: expect.stringContaining("without saving") });
+    else {
+      const missing = completeTask(ctx, check, { state: "done" });
+      expect(missing).toMatchObject({ state: "failed", error: expect.stringContaining("without saving") });
+      expect(taskFailureReason(missing)).toBe("check_incomplete");
+    }
     await vi.advanceTimersByTimeAsync(2100);
     expect(await result).toEqual({ asked: 1, answered: 0, waiting: 0 });
     expect(checks()).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("lets a check correct a wrong save while keeping every other frame intact", async () => {
+  const { ctx } = workspace;
+  const media = { ...recordings.camera!, id: "check-correct" };
+  ctx.repos.projects.putMedia(projectId, media, "ready");
+  const at = 12.34, startedAt = new Date().toISOString();
+  const check = createTask(ctx, { projectId, kind: "area_check", agent: "codex", instruction: "Check a frame",
+    context: { areaCheck: { mediaId: media.id, at } }, createdBy: asker().createdBy });
+  const running = ctx.repos.tasks.put({ ...check, state: "running", startedAt });
+  const attempt = { taskId: check.id, startedAt }, box = { at, area: [0, 0, 1, 1] };
+  await editShowAreas(ctx, media, { set: [{ ...box, at: 50 }] });
+  await expect(editShowAreas(ctx, recordings.screen!, { set: [box] }, attempt)).rejects.toThrow(/12.34 s/);
+  await expect(editShowAreas(ctx, media, { set: [box], remove: [50] }, attempt)).rejects.toThrow(/12.34 s/);
+  await expect(editShowAreas(ctx, media, { set: [box, { ...box, at: 11 }] }, attempt)).rejects.toThrow(/12.34 s/);
+  expect((await showArea(ctx, media, { waitMs: 0 })).areas.map(a => a.at)).toEqual([50]);
+  await saveAnswer(media, running, box.area);
+  expect((await showArea(ctx, media, { waitMs: 0 })).areas.map(a => a.at)).toEqual([at, 50]);
+});
+
+it("keeps a check near the end of a recording inside the last playable fraction of a second", async () => {
+  const { ctx } = workspace;
+  const media = { ...recordings.camera!, id: "check-last", duration: 2.999 };
+  ctx.repos.projects.putMedia(projectId, media, "ready");
+  const answers = answering(media, () => [0, 0, 1, 1]);
+  try {
+    expect(await askAreas(ctx, media, { seconds: [2.998], taskId: asker().id, waitMs: 3000 })).toEqual({ asked: 1, answered: 1, waiting: 0 });
+    expect(answers.looked).toEqual([2.99]);
+  } finally { await answers.stop(); }
+});
+
+it.each(["missing", "crash", "twice", "stopped", "superseded", "saved", "quota", "expired"])("recovers the first unanswered picture check at most once (%s)", async reason => {
+  const { ctx } = workspace, media = { ...recordings.camera!, id: `recover-${reason}` };
+  ctx.repos.projects.putMedia(projectId, media, "ready");
+  const task = ctx.repos.tasks.put({ ...asker(), state: "running", startedAt: new Date().toISOString() });
+  const checks = () => ctx.repos.tasks.select("kind = 'area_check' AND json_extract(json, '$.context.checksTaskId') = ?", [task.id], "rowid");
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    const result = askAreas(ctx, media, { seconds: [10, 400], taskId: task.id, waitMs: 60_000 });
+    await vi.advanceTimersByTimeAsync(100);
+    const first = ctx.repos.tasks.put({ ...checks()[0]!, state: "running", startedAt: new Date().toISOString() });
+    if (reason === "stopped") ctx.repos.tasks.put({ ...task, state: "cancelled" });
+    if (reason === "superseded") ctx.repos.tasks.put({ ...task, startedAt: new Date().toISOString() });
+    if (reason === "saved") await editShowAreas(ctx, media, { set: [{ at: 10, area: [0, 0, 1, 1] }] });
+    if (reason === "expired") await vi.advanceTimersByTimeAsync(60_000);
+    completeTask(ctx, first, reason === "quota" ? { state: "failed", error: "rate limited" }
+      : reason === "crash" ? { state: "failed", error: "worker exited with code 1" } : { state: "done" });
+    await vi.advanceTimersByTimeAsync(600);
+    if (["missing", "crash", "twice"].includes(reason)) {
+      expect(checks()).toHaveLength(2);
+      const second = checks()[1]!;
+      expect(second.context.areaCheck).toEqual(first.context.areaCheck);
+      if (reason === "twice") completeTask(ctx, second, { state: "done" });
+      else await saveAnswer(media, second, [0, 0, 1, 1]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await result).toEqual({ asked: 2, answered: reason === "twice" ? 0 : 1, waiting: 0 });
+      expect(checks()).toHaveLength(2);
+    } else {
+      expect((await result).asked).toBe(1);
+      expect(checks()).toHaveLength(1);
+    }
   } finally { vi.useRealTimers(); }
 });
 
