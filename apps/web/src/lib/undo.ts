@@ -1,11 +1,11 @@
 import { create } from "zustand";
 import { useProjectStore } from "../stores/project";
+import { mergeSinceLoad } from "../stores/projectHelpers";
 import { ScarletApiError, type EditRef, type Task } from "@scarlet/shared";
 import type { Change, TimeRange } from "@scarlet/timeline";
 import { appLog, errorName } from "./appLog";
 import { api, errorMessage } from "./client";
 import { editKey, unkeepEdits, type KeptRef } from "./keptEdits";
-import { lastAttempt } from "./requestRuns";
 import { failureReason } from "./threads";
 import { recordRevisionReceipt } from "./revisionNotices";
 import { isActiveTask } from "./taskRun";
@@ -39,6 +39,8 @@ export type UndoStep = {
   word?: "Reject" | "Add" | "Adjust";
   /** The request the revision went out as. */
   taskId?: string;
+  /** Stop can reach an automatic retry before the window knows about it. Keep that boundary if a read fails. */
+  stopped?: Pick<Task, "id" | "changeIds">;
   /** The version a rejection or direct cut adjustment made with no request: ⌘Z takes that version out. */
   version?: string;
   /** The edit the card went on from (Reject edit moves on as Keep does), opened again once it is taken back. */
@@ -351,7 +353,12 @@ export async function undoLast(projectId: string, project: { changes: readonly C
       if (prior?.state === "rejected") await api.reopenChange(prior.id);
     }
     else if (step.version) await revert(step.version);
-    else if (step.taskId) await undoRevision(projectId, step.taskId, project, revert, options);
+    else if (step.taskId && await undoRevision(step, project, revert, options) === "mix-changed") {
+      // Cancellation was sent, but we can only undo its saves back on the original mix.
+      appLog("action", "undo-skipped", { project: projectId, reason: "mix-changed" });
+      useUndoStore.setState(s => s.notice?.id === noticeId ? { notice: undefined } : s);
+      return;
+    }
     appLog("action", "undo", { project: projectId, kind: step.kind, ...(step.kind === "keep" && { change: step.edit.changeId }) });
     useUndoStore.setState(s => ({ steps: s.steps.filter(other => other.id !== step.id) }));
     // A step that opens its edit again says it is done once that edit's card is up (or after a moment regardless).
@@ -362,7 +369,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
     appLog("action", "undo-failed", { project: projectId, kind: step.kind, name: errorName(error) }, { level: "warn" });
     // Keep the step on the stack if the engine dropped out mid-undo so pressing ⌘Z once Scarlet is back still works.
     // Permanent refusals drop the step so the next ⌘Z moves on to the step before it.
-    const transient = error instanceof TypeError
+    const transient = error instanceof UndoReadError || error instanceof TypeError
       || (error instanceof ScarletApiError && (error.status === 502 || error.status === 503 || error.status === 504));
     useUndoStore.setState(s => ({
       steps: transient ? s.steps : s.steps.filter(other => other.id !== step.id),
@@ -374,38 +381,90 @@ export async function undoLast(projectId: string, project: { changes: readonly C
   }
 }
 
-async function undoRevision(projectId: string, taskId: string, project: { changes: readonly Change[]; tasks: readonly Task[] }, revert: (version: string) => Promise<void>,
-  options: UndoOptions) {
-  const first = project.tasks.find(t => t.id === taskId);
-  if (!first) throw new Error("that revision isn’t in this project any more.");
-  // A revision picked up again runs as a new attempt: every attempt is the same request.
-  const attempts = new Set([taskId]);
-  for (let task = first, hops = 0; task.retryTaskId && hops < 50; hops++) {
-    attempts.add(task.retryTaskId);
-    const next = project.tasks.find(t => t.id === task.retryTaskId);
-    if (!next) break;
-    task = next;
+class UndoReadError extends Error {
+  constructor() { super("Scarlet couldn’t confirm all the saved edits. Try Undo again."); }
+}
+
+function revisionAttempts(taskId: string, tasks: readonly Task[], through?: string) {
+  const attempts = new Map<string, Task>();
+  let task = tasks.find(t => t.id === taskId);
+  while (task && !attempts.has(task.id)) {
+    attempts.set(task.id, task);
+    const next = task.retryTaskId;
+    if (task.id === through || !next) break;
+    task = tasks.find(t => t.id === next);
   }
-  const latest = lastAttempt(first, project.tasks) ?? first;
-  const madeOf = (changes: readonly Change[]) => changes.filter(c => c.taskId && attempts.has(c.taskId))
-    .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
-  let made = madeOf(project.changes);
-  // A revision of a pass or a suggestion made a new version of it. Once that went into the video it carries the whole
-  // pass with it: taking it out would take every cut of the pass out, not the one revision. Refused, nothing is touched:
-  // a run still at work on it carries on.
-  const named = first.context.changeId ? project.changes.find(c => c.id === first.context.changeId) : undefined;
-  if (named && named.state !== "approved" && made.some(c => c.state === "approved")) throw new Error("the version it made has been applied since.");
+  return attempts;
+}
+
+async function undoRevision(step: Extract<UndoStep, { kind: "revision" }>, project: { changes: readonly Change[]; tasks: readonly Task[] }, revert: (version: string) => Promise<void>,
+  options: UndoOptions): Promise<"mix-changed" | void> {
+  const { projectId, taskId } = step;
+  if (!taskId) return;
+  let stopped = step.stopped;
+  let attempts = revisionAttempts(taskId, project.tasks, stopped?.id);
+  const first = attempts.get(taskId);
+  if (!first && stopped) throw new UndoReadError();
+  if (!first) throw new Error("that revision isn’t in this project any more.");
+  const latest = [...attempts.values()].at(-1)!;
+  if (!stopped && latest.retryTaskId) throw new UndoReadError();
+  // Reverting an applied replacement would remove the entire pass. Check both before stopping the
+  // request and after it stops, since a pass can land while the stop is in flight.
+  const undoableChanges = (changes: readonly Change[]) => {
+    const made = changes.filter(c => c.taskId && attempts.has(c.taskId))
+      .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+    const named = first.context.changeId ? changes.find(c => c.id === first.context.changeId) : undefined;
+    if (named && named.state !== "approved" && made.some(c => c.state === "approved")) throw new Error("the version it made has been applied since.");
+    return made;
+  };
+  let made = undoableChanges(project.changes);
   // Taken back, the request's words are withdrawn: the check reading them for a rule stops too, which Stop doesn't do.
   let cancelled = false;
   const listening = options.getProject?.()?.handOffs?.find(h => h.kind === "listen_check" && h.context.checksTaskId === latest.id
     && h.context.listenCheck?.version && isActiveTask(h.state));
-  if (isActiveTask(latest.state)) {
-    const stopped = await api.cancelTask(latest.id, false, true);
-    cancelled = stopped?.task?.state === "cancelled";
-    if (stopped?.task) options.onTaskUpdated?.({ ...latest, ...stopped.task });
-    // What it saved while it was being stopped is taken out too.
+  if (!stopped && isActiveTask(latest.state)) {
+    const result = await api.cancelTask(latest.id, false, true);
+    cancelled = result.task.state === "cancelled";
+    stopped = { id: result.task.id, changeIds: result.task.changeIds };
+    // A second Undo after an interrupted read must not stop a later retry the editor started.
+    useUndoStore.setState(s => ({ steps: s.steps.map(item => item.id === step.id ? { ...item, stopped } : item) }));
+    options.onTaskUpdated?.(stopped.id === latest.id ? { ...latest, ...result.task } : result.task);
     const now = options.getProject?.();
-    if (now) made = madeOf(now.changes);
+    if (options.getProject && !now) return "mix-changed";
+    if (now) {
+      project = now;
+      made = undoableChanges(project.changes);
+    }
+  }
+  // Stop can outrun the events carrying its saves, or even reach a later automatic attempt.
+  // Confirm every save before reverting any, and stop at the exact attempt returned by the engine.
+  const missingSave = () => {
+    // A run can also report an edit another request owns. Confirm its presence, but only undo our own.
+    const known = new Set(project.changes.map(c => c.id));
+    return [...attempts.values(), stopped].some(t => t?.changeIds?.some(id => !known.has(id)));
+  };
+  // The engine publishes a new pass before retiring its predecessor. Stop can arrive between
+  // those events even when every id is present. Skip drafts made by this same revision.
+  const replacedPass = () => project.changes.find(c => c.state === "rejected" && !!c.replacedBy
+    && (!c.taskId || !attempts.has(c.taskId)) && made.some(m => m.id === c.replacedBy && m.state !== "approved"));
+  const missingLink = stopped && first.context.changeId && made.some(c => c.state === "ready") && !replacedPass();
+  const missingAttempt = stopped && stopped.id !== latest.id;
+  if (missingAttempt || missingSave() || missingLink) {
+    const [history, runs] = await Promise.all([api.changes(projectId), missingAttempt ? api.tasks(projectId) : undefined])
+      .catch(() => { throw new UndoReadError(); });
+    const live = options.getProject?.();
+    if (options.getProject && !live) return "mix-changed";
+    if (runs && stopped) {
+      attempts = revisionAttempts(taskId, runs.tasks, stopped.id);
+      if (!attempts.has(stopped.id)) throw new UndoReadError();
+      for (const attempt of attempts.values()) if (attempt.id !== stopped.id) options.onTaskUpdated?.(attempt);
+    }
+    // A pass can be applied or replaced over the socket while the read is in flight.
+    const changes = live && live.changes !== project.changes
+      ? mergeSinceLoad(history.changes, [...project.changes], [...live.changes]) : history.changes;
+    project = { ...project, changes };
+    made = undoableChanges(project.changes);
+    if (missingSave()) throw new UndoReadError();
   }
   // Newest first, so each revert lands on the version it was made on.
   for (const change of made) {
@@ -430,7 +489,7 @@ async function undoRevision(projectId: string, taskId: string, project: { change
   }
   // The version of a pass or suggestion that a landed revision replaced waits for the editor again. It may be a later
   // version than the one the revision was sent about, when another revision landed ahead of it.
-  const replaced = project.changes.find(c => c.state === "rejected" && !!c.replacedBy && made.some(m => m.id === c.replacedBy && m.state !== "approved"));
+  const replaced = replacedPass();
   if (replaced) await api.reopenChange(replaced.id);
 }
 

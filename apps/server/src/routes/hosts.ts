@@ -79,12 +79,13 @@ export function hostRoutes(ctx: Ctx) {
       checkAgents: z.array(z.string()).optional(), desktopPid: z.number().int().positive().optional() }));
     const host = requireHost(c.req.param("hostId"));
     const desktopPid = body.desktopPid === ctx.options.desktopPid ? body.desktopPid : undefined;
+    // A host that hung up can't receive a claim. Its task would sit claimed until recovery failed it.
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
+    if (signal.aborted) return c.json({ task: null });
     // A host back from being away often claims before its next heartbeat: the window hears it is back from whichever comes first.
     const fresh = seen(host);
     const waitSeconds = Math.min(60, Math.max(0, Number(c.req.query("wait") ?? 0) || 0));
     const deadline = Date.now() + waitSeconds * 1000;
-    // A host that hung up can't receive a claim. Its task would sit claimed until recovery failed it.
-    const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
     let task = claimTask(ctx, fresh, body.taskId, body.agents, desktopPid, body.checkAgents);
     while (!task && !body.taskId) {
       const started = Date.now();

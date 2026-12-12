@@ -18,7 +18,7 @@ import { clip, humanDuration, logId } from "../logText.js";
 import { recordYouTubeUploadFinished } from "../telemetry/events.js";
 import { actorFor, logActivity } from "./activity.js";
 import { getYouTubeStatus } from "./youtubeAuth.js";
-import { uploadVideoResumable } from "./youtubeUpload.js";
+import { uploadFileStamp, uploadVideoResumable } from "./youtubeUpload.js";
 
 export { mapYouTubeApiError } from "./youtubeUpload.js";
 
@@ -32,6 +32,7 @@ interface StoredYouTubeUpload {
   channelId?: string;
   renderOwner: string;
   sessionUri?: string;
+  fileStamp?: string;
   finalSent?: boolean;
 }
 
@@ -73,6 +74,7 @@ function toStored(entry: StoredYouTubeUpload): StoredYouTubeUpload {
     ...(entry.channelId !== undefined ? { channelId: entry.channelId } : {}),
     renderOwner: entry.renderOwner,
     ...(entry.sessionUri ? { sessionUri: entry.sessionUri } : {}),
+    ...(entry.fileStamp ? { fileStamp: entry.fileStamp } : {}),
     ...(entry.finalSent ? { finalSent: true } : {}),
   };
 }
@@ -238,7 +240,7 @@ function requestUploadRender(
   );
 }
 
-function launchUploadPipeline(ctx: Ctx, entry: ActiveUpload, render: Render): void {
+function launchUploadPipeline(ctx: Ctx, entry: ActiveUpload, render: Render | null): void {
   const signal = AbortSignal.any([entry.controller.signal, ctx.projectSignal(entry.job.projectId), ctx.shutdown]);
   const pipeline = runPublishPipeline(ctx, entry.user, entry, render, entry.req, signal).finally(() => {
     if (!entry.pausedForShutdown && entry.job.renderId) {
@@ -382,13 +384,18 @@ export function recoverYouTubeUploads(ctx: Ctx, inherited = false): void {
       render = null;
     }
 
-    if (!render) {
+    // A saved session belongs to the exact file that started it. Even if that file is gone,
+    // YouTube may already have finished the video. Probe before deciding whether more bytes are needed.
+    if (!render && !(stored.sessionUri && stored.job.bytesTotal)) {
       try {
         render = requestUploadRender(ctx, stored.job.projectId, stored.job.version, stored.req, stored.job.id);
+        // No session has used these bytes yet. A replacement render gets its own file identity.
+        const replacement = !stored.sessionUri && render.id !== stored.job.renderId;
+        if (replacement) stored.fileStamp = undefined;
         stored.job = {
           ...stored.job,
           renderId: render.id,
-          reusedRender: render.state === "done" ? true : stored.job.reusedRender,
+          reusedRender: replacement ? render.state === "done" : stored.job.reusedRender,
           phase: render.state === "done" ? "uploading" : "rendering",
           progress: render.state === "done" ? (stored.sessionUri ? stored.job.progress : 0) : render.progress,
         };
@@ -468,7 +475,7 @@ async function runPublishPipeline(
   ctx: Ctx,
   user: User,
   entry: ActiveUpload,
-  initialRender: Render,
+  initialRender: Render | null,
   req: YouTubePublishRequest,
   signal: AbortSignal,
 ): Promise<void> {
@@ -484,7 +491,7 @@ async function runPublishPipeline(
   let retries = 0;
   try {
     let lastProgressAt = 0;
-    const render = await waitForRenderReady(ctx, initialRender, (progress, remainingSeconds) => {
+    const render = initialRender && await waitForRenderReady(ctx, initialRender, (progress, remainingSeconds) => {
       if (progress === entry.job.progress && remainingSeconds === entry.job.remainingSeconds) return;
       const t = Date.now();
       const cleared = entry.job.remainingSeconds !== undefined && remainingSeconds === undefined;
@@ -494,22 +501,30 @@ async function runPublishPipeline(
     }, signal);
     signal.throwIfAborted();
 
-    if (!render.path) throw new HttpError(500, "render_missing", "The exported video file could not be found.");
-    const videoFile = join(ctx.paths.renders(entry.job.projectId), render.path);
-    const info = await stat(videoFile);
-    if (!info.isFile() || info.size <= 0) {
-      throw new HttpError(500, "render_empty", "The rendered video file was empty.");
+    const videoFile = render?.path ? join(ctx.paths.renders(entry.job.projectId), render.path) : undefined;
+    const savedSize = entry.sessionUri ? entry.job.bytesTotal : undefined;
+    let fileSize: number;
+    if (savedSize) {
+      fileSize = savedSize;
+    } else {
+      if (!videoFile) throw new HttpError(500, "render_missing", "The exported video file could not be found.");
+      const info = await stat(videoFile, { bigint: true });
+      if (!info.isFile() || info.size <= 0n) {
+        throw new HttpError(500, "render_empty", "The rendered video file was empty.");
+      }
+      if (!entry.sessionUri) entry.fileStamp ??= uploadFileStamp(info);
+      fileSize = Number(info.size);
     }
 
     if (!entry.job.reusedRender) ctx.log(`[youtube] upload id=${entry.job.id} render ready after ${humanDuration(Date.now() - started)}`);
     const uploadStarted = Date.now();
-    const resumedBytes = entry.sessionUri ? Math.min(entry.job.bytesUploaded ?? 0, info.size) : 0;
+    const resumedBytes = entry.sessionUri ? Math.min(entry.job.bytesUploaded ?? 0, fileSize) : 0;
     update({
       phase: "uploading",
-      progress: info.size > 0 ? Math.min(1, resumedBytes / info.size) : 0,
+      progress: fileSize > 0 ? Math.min(1, resumedBytes / fileSize) : 0,
       remainingSeconds: undefined,
       bytesUploaded: resumedBytes,
-      bytesTotal: info.size,
+      bytesTotal: fileSize,
     });
 
     // Marked done the moment YouTube names the video, before anything else can stop the upload.
@@ -519,14 +534,14 @@ async function runPublishPipeline(
       update({
         phase: "done",
         progress: 1,
-        bytesUploaded: info.size,
-        bytesTotal: info.size,
+        bytesUploaded: fileSize,
+        bytesTotal: fileSize,
         videoId,
         studioUrl,
         watchUrl,
         finishedAt: now(),
       });
-      ctx.log(`[youtube] upload complete id=${entry.job.id} visibility=${req.visibility}${entry.job.reusedRender ? " reusedRender=true" : ""} size_mb=${Math.round(info.size / 1024 / 1024)} upload=${humanDuration(Date.now() - uploadStarted)} total=${humanDuration(Date.now() - started)}${retries ? ` retries=${retries}` : ""}`);
+      ctx.log(`[youtube] upload complete id=${entry.job.id} visibility=${req.visibility}${entry.job.reusedRender ? " reusedRender=true" : ""} size_mb=${Math.round(fileSize / 1024 / 1024)} upload=${humanDuration(Date.now() - uploadStarted)} total=${humanDuration(Date.now() - started)}${retries ? ` retries=${retries}` : ""}`);
       recordYouTubeUploadFinished(ctx, { state: "done", visibility: req.visibility, reusedRender: !!entry.job.reusedRender });
       logActivity(ctx, {
         projectId: entry.job.projectId,
@@ -546,7 +561,8 @@ async function runPublishPipeline(
     await uploadVideoResumable(ctx, {
       channelId: entry.channelId,
       filePath: videoFile,
-      fileSize: info.size,
+      fileSize,
+      fileStamp: entry.fileStamp,
       title: req.title,
       description: req.description,
       visibility: req.visibility,
@@ -579,6 +595,10 @@ async function runPublishPipeline(
     });
   } catch (err) {
     if (entry.job.phase === "done") return;
+    if (err instanceof HttpError && err.code === "render_changed" && entry.job.renderId) {
+      const render = ctx.repos.renders.get(entry.job.renderId);
+      if (render?.path) ctx.renders.invalidateOutput(entry.job.projectId, render.path, entry.fileStamp ? undefined : entry.job.bytesTotal);
+    }
     const projectExists = (() => {
       try { return Boolean(ctx.repos.projects.header(entry.job.projectId)); } catch { return true; }
     })();

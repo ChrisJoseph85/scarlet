@@ -30,9 +30,6 @@ export function checkLibraryVideo(ctx: Ctx, projectId: string, media: MediaWithS
   const dir = join(checkedProjectDir(ctx, projectId), "media");
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(path) || !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ||
       !lstatSync(join(dir, path), { throwIfNoEntry: false })?.isFile()) throw changed();
-  if (ctx.db.prepare("SELECT 1 FROM media WHERE project_id = ? AND id <> ? AND json_extract(json, '$.path') = ?").get(projectId, id, path)) {
-    throw conflict("media_shared", "Another video in this project uses the same file.");
-  }
 }
 
 /**

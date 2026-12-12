@@ -2,7 +2,7 @@ import { fullRenderContext, type FullRenderKeys, type Render } from "@scarlet/sh
 import type { MediaAsset } from "@scarlet/timeline";
 import { parseTimestamp } from "../lib/format";
 import type { ProjectData } from "./project";
-import { reuseRows, upsert } from "./projectHelpers";
+import { mergeSinceLoad, reuseRows, upsert } from "./projectHelpers";
 
 function playbackSourceChanged(prior: MediaAsset, media: MediaAsset) {
   return (prior.audioTrack ?? 0) !== (media.audioTrack ?? 0) ||
@@ -53,12 +53,13 @@ interface MovieCheck {
 export function playbackOnLoad(
   previous: ProjectData | null,
   { id, project, media: incoming }: Pick<ProjectData, "id" | "project" | "media">,
-  restored?: ProjectData,
+  { restored, before }: { restored?: ProjectData; before: ProjectData | null },
   check?: MovieCheck,
 ) {
-  // Keep a save made while the tab was already usable.
-  const media = restored && previous && (previous.media !== restored.media || project === previous.project)
-    ? previous.media : previous ? reuseRows(previous.media, incoming) : incoming;
+  // Track changes and removals can land while a tab or reconnect is loading. Preserve those
+  // rows before checking playback, and pick up changes to other files from the new snapshot.
+  const base = (restored ?? before)?.media;
+  const media = previous && base ? reuseRows(previous.media, mergeSinceLoad(incoming, base, previous.media)) : incoming;
   const sources = sourceChanges(previous, media);
   let renders: Render[] = [];
   let fullRenderKeys: FullRenderKeys | undefined;

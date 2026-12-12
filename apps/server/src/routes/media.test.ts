@@ -1358,6 +1358,34 @@ it("copies a project-owned source on Locate and path import, even through a fold
   }
 });
 
+it.each(["library", "linked"] as const)("removes only the failed entry when two recordings share a %s file", async storage => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const name = "med_working.mov";
+  const original = join(storage === "linked" ? directory : ctx.paths.media(project.id), name);
+  writeFileSync(original, "footage");
+  const path = storage === "linked" ? realpathSync(original) : name;
+  const asset = { kind: "video" as const, name: "Interview.mov", path, storage, hasAudio: true };
+  const working = ctx.repos.projects.putMedia(project.id, { ...asset, id: "med_working" }, "ready");
+  ctx.repos.projects.putMedia(project.id, { ...asset, id: "med_broken" }, "failed", "Unreadable");
+  const shared = [...await emissionStorePaths(ctx, project.id, realpathSync(original), original),
+    (await savedSpeakerTurns(ctx, project.id, working))!];
+  for (const file of shared) writeFileSync(file, "audio");
+  const waveform = join(ctx.paths.waveforms(project.id), "med_broken.json");
+  writeFileSync(waveform, "private");
+
+  if (storage === "library") {
+    const deletion = await api("DELETE", `/projects/${project.id}/library-videos/med_working`, { name: asset.name, storage });
+    expect(deletion.status).toBe(409);
+    expect((await deletion.json()).error.code).toBe("media_shared");
+  }
+  expect((await api("DELETE", `/projects/${project.id}/media/med_broken`)).status).toBe(200);
+  expect(ctx.repos.projects.listMedia(project.id).map(m => m.id)).toEqual(["med_working"]);
+  expect(readFileSync(original, "utf8")).toBe("footage");
+  for (const file of shared) expect(readFileSync(file, "utf8")).toBe("audio");
+  expect(existsSync(waveform)).toBe(false);
+});
+
 it("protects a library original while a legacy link still needs it, including from a trashed project", async () => {
   const { ctx } = workspace;
   ctx.paths.ensureProject(project.id);

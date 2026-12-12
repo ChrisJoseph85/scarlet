@@ -12,9 +12,10 @@ import { continueReadyRuns, continueWhenReady, retryTask } from "../services/tas
 import { transcribeMedia } from "../services/transcription.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
 import { findLocalMatches } from "./existingMedia.js";
+import { digest } from "./files.js";
 import { quickFingerprint } from "./fileFingerprints.js";
 import { askedFrom } from "./origin.js";
-import { installRows, snapshot, type Manifest } from "./projectSnapshot.js";
+import { installRows, manifestForPeer, projectRows, snapshot, type Manifest } from "./projectSnapshot.js";
 
 let dir: string, source: ScarletApp, receiver: ScarletApp, task: Task;
 const engine = (name: string, env = {}) => createApp({ dataDir: join(dir, name), env, log: () => {} });
@@ -42,6 +43,24 @@ afterEach(async () => {
   await Promise.all([source.ctx.close(), receiver.ctx.close()]);
   vi.restoreAllMocks();
   await rm(dir, { recursive: true, force: true });
+});
+
+it("keeps separate media entries attached to their own copies when the same linked file moves twice", async () => {
+  const { ctx } = source;
+  const { projectId } = task;
+  const path = join(dir, "interview.mov");
+  await writeFile(path, "footage");
+  for (const id of ["med_first", "med_second"]) {
+    ctx.repos.projects.putMedia(projectId, { id, name: "Interview.mov", kind: "video", storage: "linked", path }, "ready");
+  }
+  const { manifest, revision } = await snapshot(ctx, projectId);
+  expect(revision).toBe(digest(JSON.stringify(projectRows(ctx, projectId))));
+  const serialized = manifestForPeer(manifest);
+  expect(serialized).not.toContain(path);
+  install(JSON.parse(serialized), { med_second: "med_returning" });
+  for (const id of ["med_first", "med_returning"]) {
+    expect(receiver.ctx.repos.projects.getMedia(id)?.path).toBe(id + ".mov");
+  }
 });
 
 it("keeps active and interrupted downloads on the source and excludes abandoned partial files", async () => {

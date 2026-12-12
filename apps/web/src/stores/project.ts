@@ -569,11 +569,11 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         versionLookup = undefined;
         const prev = same || restored ? get().current : null;
         const needsHistory = !prev || !!prev.reviewStatus;
-        // A restored editor is usable during this read. A newer save or rename must win.
-        const project = restored && prev ? takeProject(prev, detail.project, readAt) ?? prev.project
+        // Both a restored tab and a reconnect leave the editor usable during the read.
+        const project = prev && (restored || prev.project !== before?.project) ? takeProject(prev, detail.project, readAt) ?? prev.project
           : heldProject.resetOnLoad(id, detail.project, !!prev);
         const timeline = project.head === detail.project.head ? sameVersion(prev?.timeline, detail.timeline) : prev?.timeline ?? null;
-        const playback = playbackOnLoad(prev, { id, project, media: detail.project.media }, restored,
+        const playback = playbackOnLoad(prev, { id, project, media: detail.project.media }, { restored, before },
           check && { movieId: check.movieId, keys: check.keys, result: checked });
         set({
           status: "ready", error: null, errorStatus: null, errorCode: null,

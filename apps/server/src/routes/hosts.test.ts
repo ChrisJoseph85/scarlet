@@ -2,6 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { createProject } from "@scarlet/timeline";
+import { createTask } from "../services/tasks.js";
 import type { WsEvent } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
@@ -86,4 +88,21 @@ it("makes offline hosts from earlier releases readable when a library reopens", 
   expect(saved.agents).toEqual([agents[1]]);
   expect(saved.extraAgents).toEqual([{ index: 0, agent: agents[0] }, { index: 2, agent: agents[2] }]);
   expect(app.ctx.repos.hosts.get(host.id)?.agents).toEqual(agents.slice(0, 2));
+});
+
+it("leaves an edit in line when the host disconnected before its first claim", async () => {
+  const { host } = await post<{ host: { id: string } }>("/hosts/register", {
+    name: "Mac", platform: "darwin", agents: [{ id: "claude", installed: true }],
+  });
+  const project = app.ctx.repos.projects.insert(createProject("Interrupted claim"));
+  const task = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Add a title",
+    createdBy: { type: "human", name: "Editor" } });
+  const path = `/hosts/${host.id}/claim`;
+  const body = { agents: ["claude"], checkAgents: [] };
+  await app.app.request(`/api${path}?wait=5`, {
+    method: "POST", signal: AbortSignal.abort(), body: JSON.stringify(body),
+    headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, "content-type": "application/json" },
+  });
+  expect(app.ctx.repos.tasks.get(task.id)?.state).toBe("queued");
+  expect(await post(path, body)).toMatchObject({ task: { id: task.id, state: "claimed" } });
 });

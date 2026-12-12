@@ -6,6 +6,7 @@ import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/ti
 import { ATTEMPT_HEADER, TASK_HEADER, type WsEvent, type YouTubePublishRequest, type YouTubeUploadJob } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, editorToken, localUser } from "../auth.js";
+import { openDb } from "../db.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { pruneCaches } from "./storage.js";
 import { storeVersion } from "./timeline.js";
@@ -853,9 +854,56 @@ it("counts queued, rendering and uploading as running and nothing else", () => {
   expect((["done", "failed", "cancelled"] as const).some(isUploadActive)).toBe(false);
 });
 
+it("keeps uploading when a linked editor cancels a shared export after restart", async () => {
+  holdRender();
+  const { ctx } = workspace;
+  const owner = crypto.randomUUID();
+  const save = ctx.renders.request({ projectId: project.id, version, kind: "full", range: null, quality: "delivery" },
+    owner, { ticket: 7, name: "Export.mp4", deviceId: crypto.randomUUID() });
+  const upload = publish();
+  expect(upload.renderId).toBe(save.id);
+  await vi.waitFor(() => expect(ctx.repos.renders.get(save.id)?.state).toBe("running"));
+  const closing = ctx.close();
+  openRender!();
+  await closing;
+
+  holdRender();
+  workspace = createApp(ctx.options);
+  workspace.ctx.renders.release(save.id, owner);
+  openRender!();
+  await settle();
+  expect(getYouTubeUpload(workspace.ctx, upload.id)).toMatchObject({ phase: "done", videoId: "vid_123" });
+  expect(workspace.ctx.renders.exports()).toEqual([]);
+});
+
+it("renders a fresh upload after restart if the file disappeared before YouTube opened a session", async () => {
+  await prerender();
+  const init = onInit;
+  onInit = async call => {
+    await new Promise<void>(resolve => call.signal?.addEventListener("abort", () => resolve(), { once: true }));
+    throw new DOMException("Aborted", "AbortError");
+  };
+  const upload = publish();
+  expect(upload.reusedRender).toBe(true);
+  await vi.waitFor(() => expect(inits()).toHaveLength(1));
+  const { ctx } = workspace;
+  const file = join(ctx.paths.renders(project.id), ctx.repos.renders.get(upload.renderId!)!.path!);
+  await ctx.close();
+  rmSync(file);
+  onInit = init;
+  workspace = createApp(ctx.options);
+  recoverYouTubeUploads(workspace.ctx, true);
+  await settle();
+  const finished = getYouTubeUpload(workspace.ctx, upload.id);
+  expect(finished).toMatchObject({ phase: "done", reusedRender: false, videoId: "vid_123" });
+  expect(finished?.renderId).not.toBe(upload.renderId);
+  expect(probes()).toHaveLength(0);
+  expect(rangeOf(chunks()[0]!)).toBe(`bytes 0-${CHUNK - 1}/${renderBytes}`);
+});
+
 /** Close the engine while the second chunk is in flight. Its size determines whether YouTube
  * could already have made the video. Reopen the same library and answer the recovery probe. */
-async function restartDuringSecondChunk(size: number, probe: Reply) {
+async function restartDuringSecondChunk(size: number, probe: Reply, beforeRestart?: (file: string) => void, legacy = false) {
   renderBytes = size;
   await prerender();
   onChunk = async call => {
@@ -865,17 +913,18 @@ async function restartDuringSecondChunk(size: number, probe: Reply) {
   };
   const job = publish();
   await vi.waitFor(() => expect(chunks()).toHaveLength(2));
+  const file = join(workspace.ctx.paths.renders(project.id), workspace.ctx.repos.renders.get(job.renderId!)!.path!);
   await workspace.ctx.close();
+  if (legacy) {
+    const db = openDb(workspace.ctx.paths.db);
+    try { db.exec("UPDATE youtube_uploads SET json = json_remove(json, '$.fileStamp')"); }
+    finally { db.close(); }
+  }
+  beforeRestart?.(file);
 
   onChunk = youtubeChunk;
   onProbe = probe;
-  workspace = createApp({
-    dataDir: directory,
-    skillsSeedDir: join(directory, "empty-seed"),
-    env: { SCARLET_YOUTUBE_CLIENT_ID: "client-id-1234567890.apps.googleusercontent.com" },
-    log: line => logs.push(line),
-    youtube: { tokenUrl: `${GOOGLE}/token`, apiBaseUrl: GOOGLE, uploadBaseUrl: `${UPLOAD}/`, uploadChunkBytes: 1, fetch: fakeFetch },
-  });
+  workspace = createApp(workspace.ctx.options);
   recoverYouTubeUploads(workspace.ctx, true);
   await settle();
   return getYouTubeUpload(workspace.ctx, job.id);
@@ -889,9 +938,88 @@ it("persists an in-flight upload on shutdown and resumes from its saved byte off
   expect(inits()).toHaveLength(1);
 });
 
+it.each(["same size", "shorter", "unchanged", "no bytes"])("never resumes an unverified older upload (%s)", async which => {
+  const size = 2 * CHUNK + 1000;
+  const finished = await restartDuringSecondChunk(size, () => new Response(null, {
+    status: 308, headers: which === "no bytes" ? {} : { Range: `bytes=0-${CHUNK - 1}` },
+  }), file => {
+    if (which === "shorter") truncateSync(file, size - 1);
+    if (which === "same size") writeFileSync(file, Buffer.alloc(size, 8));
+  }, true);
+  expect(probes().map(rangeOf)).toEqual([`bytes */${size}`]);
+  expect(chunks()).toHaveLength(2);
+  expect(inits()).toHaveLength(1);
+  expect(finished).toMatchObject({ phase: "failed", errorCode: "render_changed", error: expect.stringContaining("verify") });
+  expect(await publishAndSettle()).toMatchObject({ phase: "done", reusedRender: false });
+});
+
+it("keeps a pending linked export intact when an older YouTube session cannot verify its video", async () => {
+  const { ctx } = workspace;
+  const owner = crypto.randomUUID();
+  const saved = ctx.renders.request({ projectId: project.id, version, kind: "full", range: null, quality: "delivery" },
+    owner, { ticket: 7, name: "Export.mp4", deviceId: crypto.randomUUID() });
+  await settle();
+  const original = ctx.repos.renders.get(saved.id)!;
+  const upload = await restartDuringSecondChunk(renderBytes, () =>
+    new Response(null, { status: 308, headers: { Range: `bytes=0-${CHUNK - 1}` } }), undefined, true);
+  expect(upload).toMatchObject({ phase: "failed", renderId: saved.id });
+  const fresh = await publishAndSettle();
+  expect(fresh).toMatchObject({ phase: "done", reusedRender: false });
+  expect(fresh.renderId).not.toBe(saved.id);
+  expect(workspace.ctx.renders.exports()).toMatchObject([{ id: saved.id, state: "done", path: original.path, export: { owner } }]);
+});
+
+it("recovers an older upload when YouTube already has it, even without the local video", async () => {
+  const finished = await restartDuringSecondChunk(CHUNK + 500, () => json(200, { id: "vid_legacy" }), file => rmSync(file), true);
+  expect(finished).toMatchObject({ phase: "done", videoId: "vid_legacy" });
+  expect(chunks()).toHaveLength(2);
+  expect(inits()).toHaveLength(1);
+});
+
+it("asks the editor to check YouTube if an older session expired after sending the final chunk", async () => {
+  const finished = await restartDuringSecondChunk(CHUNK + 500, () => new Response(null, { status: 410 }), undefined, true);
+  expect(finished).toMatchObject({ phase: "failed", errorCode: "youtube_session_expired", error: expect.stringContaining("YouTube Studio") });
+  expect(chunks()).toHaveLength(2);
+  expect(inits()).toHaveLength(1);
+});
+
+it.each(["before", "after"])("stops if the video changes %s the first chunk and makes a fresh render on retry", async when => {
+  await prerender();
+  const { ctx } = workspace;
+  const render = ctx.repos.renders.select("project_id = ? AND state = 'done'", [project.id])[0]!;
+  const file = join(ctx.paths.renders(project.id), render.path!);
+  const replace = () => writeFileSync(file, Buffer.alloc(renderBytes, 8));
+  const init = onInit;
+  if (when === "before") onInit = call => { replace(); return init(call); };
+  else onChunk = call => { replace(); return youtubeChunk(call); };
+  expect(await publishAndSettle()).toMatchObject({ phase: "failed", errorCode: "render_changed" });
+  expect(chunks()).toHaveLength(when === "before" ? 0 : 1);
+  onInit = init;
+  onChunk = youtubeChunk;
+  expect(await publishAndSettle()).toMatchObject({ phase: "done", reusedRender: false });
+  expect((chunks().at(-1)!.body as Uint8Array)[0]).toBe(7);
+});
+
+it("never appends a different video to the bytes already uploaded before restart", async () => {
+  const finished = await restartDuringSecondChunk(2 * CHUNK + 1000, () =>
+    new Response(null, { status: 308, headers: { Range: `bytes=0-${CHUNK - 1}` } }), file => {
+    rmSync(file);
+    writeFileSync(file, Buffer.alloc(renderBytes, 8));
+  });
+  expect(chunks()).toHaveLength(2);
+  expect(finished).toMatchObject({ phase: "failed", errorCode: "render_changed" });
+});
+
 it("marks a resumed YouTube upload done without re-uploading when YouTube already finalized it before restart", async () => {
   const finished = await restartDuringSecondChunk(CHUNK + 500, () => json(200, { id: "vid_already_done" }));
   expect(finished).toMatchObject({ phase: "done", videoId: "vid_already_done" });
+  expect(chunks()).toHaveLength(2);
+  expect(inits()).toHaveLength(1);
+});
+
+it("recovers the finished YouTube link even when the local video disappeared during restart", async () => {
+  const finished = await restartDuringSecondChunk(CHUNK + 500, () => json(200, { id: "vid_final" }), file => rmSync(file));
+  expect(finished).toMatchObject({ phase: "done", videoId: "vid_final" });
   expect(chunks()).toHaveLength(2);
   expect(inits()).toHaveLength(1);
 });

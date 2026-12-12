@@ -65,6 +65,8 @@ export type SnapshotFile = LocalFile & {
 export async function snapshot(ctx: Ctx, project: string) {
   Id.parse(project);
   const rows = ctx.db.transaction(() => projectRows(ctx, project))();
+  // Compare the original records at commit, before assigning destinations to repeated links.
+  const revision = digest(JSON.stringify(rows));
   // Every revision travels, including graphics used only in old edits. Older peers need ordinary movie files.
   const root = checkedProjectDir(ctx, project);
   await warmProjectGraphics(ctx, project);
@@ -94,6 +96,12 @@ export async function snapshot(ctx: Ctx, project: string) {
     }
     const name = Id.parse(asset.id) + extname(basename(source));
     relativeFile(name);
+    // The same recording can be linked more than once. Each row travels with a separate copy,
+    // so give later links their own alias instead of redirecting every row to the last copy.
+    if (Object.hasOwn(external, asset.path)) {
+      asset.path = `linked/${name}`;
+      row.json = JSON.stringify(asset);
+    }
     external[asset.path] = name;
     if (files.some(f => f.name === "media/" + name)) throw new Error("Two media files have the same destination.");
     files.push({
@@ -109,7 +117,7 @@ export async function snapshot(ctx: Ctx, project: string) {
   const transfer = files.filter(f => !archives.has(f.name) || f.mediaName !== undefined);
   const manifest: Manifest = { version:1, project, sourceRoot:ctx.paths.root, rows,
     files: transfer.map(({name,size}) => ({name,size})), external };
-  return { manifest, files: transfer, revision:digest(JSON.stringify(rows)) };
+  return { manifest, files: transfer, revision };
 }
 
 // The receiver needs stable names to rebase file references. Give it placeholders, never

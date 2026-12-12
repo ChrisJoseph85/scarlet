@@ -1676,6 +1676,41 @@ it("keeps the pause when a timeline read that began before Stop finishes late", 
   expect(store().project.editingPaused).toBe(true);
 });
 
+it("keeps a confirmed Stop when a reconnect finishes reading an older project", async () => {
+  const { project, current } = open();
+  const { snapshot } = answering(project);
+  let finish!: (response: Awaited<ReturnType<typeof api.workspace>>) => void;
+  snapshot.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  vi.spyOn(api, "stopEditing").mockResolvedValue({ project: { ...project, rowRevision: 2, editingPaused: true }, tasks: [] });
+  const read = initial.load(PRJ);
+  await initial.stopEditing(PRJ);
+  finish({ project: { ...project, rowRevision: 1, editingPaused: false }, timeline: current.timeline });
+  await read;
+  expect(store().project).toMatchObject({ rowRevision: 2, editingPaused: true });
+});
+
+it.each(["reconnect", "tab return"])("merges a %s with file changes the editor made while it loaded", async mode => {
+  const { project, current } = open();
+  const [first, second, third] = project.media;
+  const changed = { ...first!, audioTrack: 2 };
+  const refreshed = { ...third!, name: "Changed elsewhere" };
+  const { snapshot } = answering(project);
+  let finish!: (response: Awaited<ReturnType<typeof api.workspace>>) => void;
+  snapshot.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+  vi.spyOn(api, "setMediaAudioTrack").mockResolvedValue({ media: changed });
+  vi.spyOn(api, "removeMedia").mockResolvedValue({});
+  const tab = mode === "tab return";
+  if (tab) useProjectStore.setState({ current: null });
+  const read = initial.load(PRJ, 0, tab ? { workspace: current } : undefined);
+  await initial.setMediaAudioTrack(first!.id, 2);
+  await initial.removeMedia(second!.id);
+  finish({ project: { ...project, media: [first!, second!, refreshed] }, timeline: current.timeline });
+  await read;
+  expect(store().media.map(m => [m.id, m.audioTrack, m.name])).toEqual([changed, refreshed].map(m => [m.id, m.audioTrack, m.name]));
+  expect(store().sourcePreviewRevisions?.[first!.id]).toBe(1);
+});
+
 it("keeps the continuation's newer socket state when the Stop response arrives", async () => {
   const { db, project } = open();
   const running = { ...db.tasks.find(t => t.kind === "edit")!, projectId: PRJ, state: "running" as const };

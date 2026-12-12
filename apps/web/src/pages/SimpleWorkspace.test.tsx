@@ -1674,8 +1674,13 @@ const rejectIcon = () => openHead()!.querySelector<HTMLButtonElement>('.edit-car
 it("rejects one applied edit with the × after Keep, asking Scarlet to put back just that edit, and closes the card instead of moving on", async () => {
   appliedEdits();
   let sent!: () => void;
-  const createTask = vi.fn(() => new Promise(resolve => { sent = () => resolve({ id: "task_reject" }); }));
-  useProjectStore.setState({ createTask: createTask as never });
+  let queued!: Task;
+  const createTask = vi.fn<typeof initialStore.createTask>((projectId, body) => new Promise(resolve => {
+    queued = Task.parse({ ...body, id: "task_reject", projectId, state: "queued", changeIds: [],
+      createdBy: { type: "human", name: "Editor" }, createdAt: new Date().toISOString() });
+    sent = () => resolve(queued);
+  }));
+  useProjectStore.setState({ createTask });
   await show();
   await click(rowNamed("captions"));
   await act(async () => {});
@@ -1699,8 +1704,8 @@ it("rejects one applied edit with the × after Keep, asking Scarlet to put back 
   expect(localStorage.getItem(`scarlet.kept-edits.v1/${PRJ}/${threadWith("chg_approved_2").id}`) ?? "").not.toContain("chg_approved_2/1");
   // ⌘Z takes the rejection back as it would a revision: the request stops, and the card goes back to the edit.
   expect(container.querySelector(".timeline-foot .timeline-undo")).toBeNull();
-  const cancel = vi.spyOn(api, "cancelTask").mockResolvedValue({ task: { id: "task_reject" } as never });
-  await event(d => ({ ...d, tasks: [...d.tasks, { ...d.tasks.find(t => t.id === "task_done")!, id: "task_reject", state: "queued" as const }] }));
+  const cancel = vi.spyOn(api, "cancelTask").mockResolvedValue({ task: { ...queued, state: "cancelled" } });
+  await event(d => ({ ...d, tasks: [...d.tasks, queued] }));
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })); });
   await act(async () => {});
   expect(cancel.mock.calls).toEqual([["task_reject", false, true]]);
