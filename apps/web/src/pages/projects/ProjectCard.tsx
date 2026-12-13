@@ -219,8 +219,8 @@ function ProjectActions({ project, homes, here, refresh, onMove, onTrash }: Devi
   </>;
 }
 
-export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p.updatedAt), notice, selected, selecting, onSelect, homes, here, refresh, move, onMove, sends, trashing }: DeviceActions & {
-  trashing?: boolean;
+export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p.updatedAt), notice, selected, selecting, onSelect, homes, here, refresh, move, onMove, sends, trashing, trashError }: DeviceActions & {
+  trashing?: boolean; trashError?: string;
   sends?: FileSend[];
   move?: ProjectMove & {source:string};
   p: LibraryProject; lastEdited?: string; notice: string; selected: boolean; selecting: boolean; onSelect: (id: string, range: boolean) => void;
@@ -231,12 +231,9 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
   const projectPoster = usePoster(p.id, unavailable ? 0 : p.mediaCount, unavailable ? null : p.poster, p.device?.id);
   const sendPosters = useMemo(() => sendPosterUrls(sends, 480), [sends]);
   const [drop,setDrop]=useState("");
-  const [trashError, setTrashError] = useState("");
   async function moveToTrash() {
-    setTrashError("");
-    const { trashed, errors } = await trashLibraryProjects([p]);
-    if (errors.length) setTrashError(errors[0]!);
-    if (p.device || errors.length) refresh?.();
+    const { trashed, failed } = await trashLibraryProjects([p]);
+    if (p.device || failed.size) refresh?.();
     if (trashed.length) {
       announceTrashed(trashed);
       trashChanged();
@@ -299,7 +296,7 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
         {!!p.device && !unavailable && <ConnectedDot />}
         {deviceStatus && <span className="device-pill-status">{deviceStatus}</span>}
       </span>}
-      <ProjectActivityLine p={p} />
+      {!trashing && <ProjectActivityLine p={p} />}
     </div>
     {/* The count and the words of the project's workspace: open calls, flagged edits, to-dos, questions and suggestions that wait on the editor.
         While Scarlet is reconnecting to that computer, this says Reconnecting…; once confirmed offline, it says Reconnect instead. */}
@@ -337,14 +334,14 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
           ? <label className="project-link" htmlFor={checkboxId} onClickCapture={onRowClick}>{contents}</label>
           : <NavLink to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`} data-log-label="Open project"
               aria-describedby={describedBy} onClick={onRowClick}>{contents}</NavLink>}
-        {!!sends?.length && <div className="project-sends">
+        {!trashing && !!sends?.length && <div className="project-sends">
           {sends.map(send => <SendProgress key={`${send.source ?? ""}/${send.id}`} send={send} />)}
         </div>}
         {!selecting && !unavailable && !moving && !trashing && <ProjectActions project={p} homes={homes} here={here} refresh={refresh} onMove={onMove} onTrash={() => void moveToTrash()} />}
       </div>
-      <InlineError>{trashError}</InlineError>
-      {drop && <small role="status" className="block px-3 pb-2 text-[12px] text-muted [overflow-wrap:anywhere]">{drop}</small>}
-      {moving && move && (() => {
+      {trashError && <div className="px-3 pb-2"><InlineError>{trashError}</InlineError></div>}
+      {!trashing && drop && <small role="status" className="block px-3 pb-2 text-[12px] text-muted [overflow-wrap:anywhere]">{drop}</small>}
+      {!trashing && moving && move && (() => {
         const destName = homes?.find(d => d.id === move.destination)?.name ?? "device";
         const step = move.state === "finishing"
           ? "Finishing…"
@@ -360,8 +357,8 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
           {move.state === "copying" && <button className="btn-quiet shrink-0" onClick={() => void deviceCall("/moves/" + move.source + "/" + move.id, "DELETE").then(() => onMove?.()).catch(e => setDrop(errorMessage(e)))}>Cancel</button>}
         </div>;
       })()}
-      {move?.state==="failed" && <InlineError>{move.error}</InlineError>}
-      {pending > 0 && <small role="status" className="block px-3 pb-2 text-[12px] text-muted">Adding {plural(pending, "file")}…</small>}
+      {!trashing && move?.state==="failed" && <InlineError>{move.error}</InlineError>}
+      {!trashing && pending > 0 && <small role="status" className="block px-3 pb-2 text-[12px] text-muted">Adding {plural(pending, "file")}…</small>}
       <UploadList items={items} onDismiss={dismiss} />
     </Dropzone>
   );

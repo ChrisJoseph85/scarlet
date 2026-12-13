@@ -11,6 +11,7 @@ import { accessToken } from "../auth.js";
 import { badRequest } from "../errors.js";
 import { downloadImport } from "./importUrl.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
+import * as ingest from "./ingest.js";
 import { activeImportMap, normalizeImportUrl, persistUrlImport, recoverUrlImports, releaseUrlImport } from "./ingest.js";
 import { sweepLeftovers } from "./leftovers.js";
 import { ensureHead } from "./timeline.js";
@@ -264,19 +265,33 @@ it("cancels a finished transfer before its file can be added to the project", as
   expect(workspace.ctx.repos.projects.listMedia(project.id)).toEqual([]);
 });
 
-it("restarts a resumed download when the original window disconnects while both requests are waiting", async () => {
+// On a busy Windows runner the first download can take over a second to start.
+// Disconnect it only once the second request has joined that download.
+async function disconnectOnReplay(url: string, importId: string) {
   const stop = new AbortController();
+  const started = Promise.withResolvers<void>();
   vi.mocked(downloadImport).mockImplementationOnce((_url, signal) => new Promise((_resolve, reject) => {
     signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+    started.resolve();
   }));
-  answers({ "content-disposition": 'attachment; filename="still.png"' });
+  const original = importUrl(url, undefined, stop.signal, importId);
+  await Promise.race([started.promise, original]);
+  expect(downloadImport).toHaveBeenCalledOnce();
+  const join = ingest.joinUrlImport;
+  vi.spyOn(ingest, "joinUrlImport").mockImplementationOnce((...args) => {
+    const joined = join(...args);
+    stop.abort();
+    return joined;
+  });
+  return { original };
+}
+
+it("restarts a resumed download when the original window disconnects while both requests are waiting", async () => {
   const url = "https://media.example/download";
   const importId = crypto.randomUUID();
-  const original = importUrl(url, undefined, stop.signal, importId);
-  await vi.waitFor(() => expect(downloadImport).toHaveBeenCalledTimes(1));
+  const { original } = await disconnectOnReplay(url, importId);
+  answers({ "content-disposition": 'attachment; filename="still.png"' });
   const resumed = importUrl(url, undefined, undefined, importId);
-  await new Promise(resolve => setImmediate(resolve));
-  stop.abort();
   expect((await original).body.error.code).toBe("download_cancelled");
   const { status, body } = await resumed;
   expect(status).toBe(201);
@@ -311,22 +326,13 @@ it("hands the existing revision and consent to a waiting window when the first c
   writeFileSync(join(ctx.paths.media(project.id), `.url-${importId}.part`), bytes.subarray(0, 2));
   persistUrlImport(ctx, job);
   releaseUrlImport(ctx, importId);
-  vi.mocked(downloadImport).mockImplementationOnce((_url, signal) => new Promise((_resolve, reject) => {
-    signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
-  }));
-  const stop = new AbortController();
-  const original = importUrl(url, undefined, stop.signal, importId);
-  await vi.waitFor(() => expect(downloadImport).toHaveBeenCalledOnce());
+  const { original } = await disconnectOnReplay(url, importId);
   answers({ "content-range": `bytes 2-${bytes.length - 1}/${bytes.length}`, etag: job.revision.etag }, (async function* () {
     const row = ctx.db.prepare("SELECT json FROM url_imports WHERE id = ?").get(importId) as { json: string };
     expect(JSON.parse(row.json)).toEqual(job);
     yield bytes.subarray(2);
   })()).statusCode = 206;
-  const get = vi.spyOn(activeImportMap(ctx), "get");
   const replay = importUrl(url, undefined, undefined, importId);
-  try {
-    await vi.waitFor(() => expect(get).toHaveBeenCalledWith(JSON.stringify([project.id, importId])));
-  } finally { stop.abort(); get.mockRestore(); }
   expect((await original).body.error.code).toBe("download_cancelled");
   expect((await replay).status).toBe(201);
   expect(vi.mocked(downloadImport).mock.calls.map(call => call.slice(2))).toEqual([[2, job.revision.etag], [2, job.revision.etag]]);

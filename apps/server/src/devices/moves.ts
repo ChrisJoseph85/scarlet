@@ -118,6 +118,11 @@ export class ProjectMoves {
     void this.copy(state,controller.signal);
     return state;
   }
+  cancelProject(projectId: string) {
+    // A move already finishing owns the only sealed copy on the destination.
+    const row = this.ctx.db.prepare("SELECT id FROM linked_outgoing WHERE project=? AND state='copying'").get(projectId) as { id: string } | undefined;
+    if (row) this.cancel(row.id);
+  }
   cancel(id: string, onlyDestination?: string) {
     const job = this.jobs.get(id);
     const row = this.ctx.db.prepare("SELECT peer FROM linked_outgoing WHERE id=? AND state='copying'").get(id) as { peer: string } | undefined;

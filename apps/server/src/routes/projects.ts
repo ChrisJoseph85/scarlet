@@ -19,6 +19,7 @@ import { awaitingVideoFormat } from "../services/filesOnTheWay.js";
 import { createProject, hasInitialTimeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { PEER_HEADER, peerMediaValue } from "../devices/origin.js";
+import { linkedDevices } from "../devices/links.js";
 import type { Ctx } from "../context.js";
 import { resolveTimeline, reviewTimelines } from "../services/timeline.js";
 import { branchForAttempt, publishBranches, resolveBranchHeader, resolveBranchProject, saveBranchSettings } from "../services/branches.js";
@@ -301,6 +302,9 @@ export function projectRoutes(ctx: Ctx) {
       ctx.db.afterCommit(() => {
         ctx.stopMedia(project.id, true);
         ctx.renders.stopProject(project.id);
+        const links = linkedDevices(ctx);
+        links?.moves.cancelProject(project.id);
+        links?.videoRequests.cancelProject(project.id);
       });
       // The project's own requests that haven't started wait for Restore. A skill's edit, or a style guide's, only borrows the project to run
       // in, and no host takes a request in the trash: left waiting there, it would hold its skill or guide until the project came back.

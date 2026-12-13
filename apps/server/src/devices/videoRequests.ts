@@ -3,6 +3,7 @@ import { resolveMediaFileAsync } from "@scarlet/render";
 import type { FileSend } from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
+import { ensureColumn } from "../db.js";
 import { HttpError, notFound } from "../errors.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
 import { resolveFolderVideo } from "../services/videoFolders.js";
@@ -37,9 +38,12 @@ export async function requestedVideo(ctx: Ctx, video: RequestedVideo, signal?: A
 /** Track only the transfers this desktop asked for. The source owns the durable job, including pause and retry. */
 export class VideoRequests {
   private latest = new Map<string, FileSend>();
+  private cancelling = new Set<string>();
 
   constructor(private links: DeviceLinks) {
     this.db.exec("CREATE TABLE IF NOT EXISTS linked_video_requests (source TEXT, id TEXT, job TEXT NOT NULL, PRIMARY KEY(source, id))");
+    ensureColumn(this.db, "linked_video_requests", "cancel_pending",
+      "ALTER TABLE linked_video_requests ADD COLUMN cancel_pending INTEGER NOT NULL DEFAULT 0");
   }
   private get db() { return this.links.ctx.db; }
 
@@ -84,10 +88,35 @@ export class VideoRequests {
     for (const send of sends) {
       if (send.destination === this.links.id && send.projectId === projectId) save.run(source, send.id, JSON.stringify(send));
     }
+    if (!projects.header(projectId)) this.cancelProject(projectId);
+  }
+
+  /** The source owns the send. Remember to stop it even if it is offline when Trash succeeds. */
+  cancelProject(projectId: string) {
+    const rows = this.db.prepare(`UPDATE linked_video_requests SET cancel_pending=1
+      WHERE json_extract(job,'$.projectId')=? RETURNING source, id`).all(projectId) as { source: string; id: string }[];
+    for (const { source, id } of rows) this.stop(source, id);
+  }
+
+  /** Reconnect can happen with no library window open to poll transfer progress. */
+  retryCancellations(source: string) {
+    const rows = this.db.prepare("SELECT id FROM linked_video_requests WHERE source=? AND cancel_pending=1")
+      .all(source) as { id: string }[];
+    for (const { id } of rows) this.stop(source, id);
+  }
+
+  private stop(source: string, id: string) {
+    const key = source + "/" + id;
+    if (this.cancelling.has(key)) return;
+    this.cancelling.add(key);
+    void this.change(source, id, this.links.ctx.shutdown)
+      .catch(() => { /* Retry when the sender next reports this transfer. */ })
+      .finally(() => this.cancelling.delete(key));
   }
 
   async list(): Promise<FileSend[]> {
-    const rows = this.db.prepare("SELECT source, id, job FROM linked_video_requests").all() as { source: string; id: string; job: string }[];
+    const rows = this.db.prepare("SELECT source, id, job, cancel_pending FROM linked_video_requests").all() as
+      { source: string; id: string; job: string; cancel_pending: number }[];
     if (!rows.length) return [];
     const peers = new Map(this.links.peers().map(p => [p.id, p]));
     const forget = this.db.prepare("DELETE FROM linked_video_requests WHERE source=? AND id=?");
@@ -104,6 +133,10 @@ export class VideoRequests {
       return pending.flatMap(row => {
         const last = this.latest.get(row.id) ?? JSON.parse(row.job) as FileSend;
         const send = current?.find(s => s.id === row.id && s.projectId === last.projectId && s.destination === this.links.id);
+        if (row.cancel_pending && (send || !current)) {
+          if (send) this.stop(source, row.id);
+          return [];
+        }
         if (send) {
           this.latest.set(row.id, send);
           return [{ ...send, source }];

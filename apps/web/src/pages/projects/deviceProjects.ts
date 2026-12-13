@@ -5,7 +5,7 @@ import { setTrashMove, useLibraryTrash } from "../../stores/libraryTrash";
 import { useProjectStore } from "../../stores/project";
 import { closeTrashedTab, tabKey } from "../../stores/projectTabs";
 import { peerStatus } from "../../lib/deviceScope";
-import { changeFileSend } from "../../lib/linkedDevices";
+import { changeFileSend, removeCachedProject } from "../../lib/linkedDevices";
 import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
 
 export type LibraryProject = ProjectSummary & { device?: DeviceIdentity; offline?: boolean; reconnecting?: boolean };
@@ -16,14 +16,14 @@ export async function trashLibraryProjects(projects: LibraryProject[]) {
   const moves = new Map(useLibraryTrash.getState().moves);
   const targets = projects.filter(p => {
     const key = libraryKey(p);
-    if (moves.has(key)) return false;
+    const move = moves.get(key);
+    if (move === "moving" || move === "moved") return false;
     moves.set(key, "moving");
     return true;
   });
   if (targets.length) useLibraryTrash.setState({ moves });
   const trashed: Pick<LibraryProject, "id" | "name" | "device">[] = [];
   const failed = new Set<string>();
-  const errors: string[] = [];
   for (const p of targets) {
     const key = libraryKey(p);
     try {
@@ -35,18 +35,19 @@ export async function trashLibraryProjects(projects: LibraryProject[]) {
       const alreadyTrashed = missing && await clientForDevice(p.device?.id).trash()
         .then(r => r.projects.some(item => item.id === p.id)).catch(() => false);
       if (!alreadyTrashed) {
-        setTrashMove(key);
+        setTrashMove(key, { error: `${p.name}: ${missing ? "This project is no longer available." : errorMessage(e)}` });
         failed.add(key);
-        errors.push(`${p.name}: ${missing ? "This project is no longer available." : errorMessage(e)}`);
         continue;
       }
       if (!p.device) void useProjectStore.getState().loadList();
     }
+    if (p.device) removeCachedProject(p.device.id, p.id);
     closeTrashedTab(key);
     trashed.push({ id: p.id, name: p.name, device: p.device });
     setTrashMove(key, "moved");
   }
-  return { trashed, failed, errors };
+  if (trashed.length) window.dispatchEvent(new Event("scarlet:file-sends"));
+  return { trashed, failed };
 }
 
 /** The library and sample offer the same destinations, including during startup. */
