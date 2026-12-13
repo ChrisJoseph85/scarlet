@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Dropdown, MenuItem } from "./Dropdown";
+import { updateAll } from "./ComputerUpdates";
 import { useLocalUpdateCheck } from "../../lib/localUpdateCheck";
 import { useLocalComputer } from "../../lib/linkedDevices";
 import { ComputerIcon } from "../ui/ComputerIcon";
@@ -135,6 +136,8 @@ function UpdateProgressRing({ percent }: { percent: number }) {
 
 type Updates = ReturnType<typeof useUpdateMenu>;
 
+const updateLink = "-mr-1.5 min-h-7 shrink-0 rounded px-1.5 text-[12px] font-medium text-ok underline-offset-2 enabled:hover:underline focus-visible:underline disabled:text-dim";
+
 function ComputerUpdateItem({ device, name, version, restarting, disabled, onClick }: {
   device: ReturnType<typeof useLocalComputer>;
   name?: string;
@@ -149,7 +152,7 @@ function ComputerUpdateItem({ device, name, version, restarting, disabled, onCli
       <div className="truncate" title={name}>{name ?? "This computer"}</div>
       {version && <div className="text-[11px] text-muted tabular-nums">v{version}</div>}
     </div>
-    <button type="button" role="menuitem" className="-mr-1.5 min-h-7 shrink-0 rounded px-1.5 text-[12px] font-medium text-ok underline-offset-2 enabled:hover:underline focus-visible:underline disabled:text-dim"
+    <button type="button" role="menuitem" className={updateLink}
       aria-label={`${restarting ? "Restarting Scarlet on" : "Update"} ${name ?? "this computer"}`}
       disabled={disabled} onClick={onClick}>
       {restarting ? "Restarting…" : "Update"}
@@ -183,6 +186,7 @@ function UpdateOptions({ updates, close }: { updates: Updates; close: () => void
   const here = useLocalComputer();
   const check = useLocalUpdateCheck(local);
   const busy = local.restarting || others.asking || others.checking;
+  const hasReady = local.canInstall || others.ready.length > 0;
   useEffect(() => { void others.refresh(); return local.clearRefusal; }, [others.refresh, local.clearRefusal]);
 
   return <>
@@ -198,13 +202,17 @@ function UpdateOptions({ updates, close }: { updates: Updates; close: () => void
       : canUpdate(peer) && <ComputerUpdateItem key={peer.id} device={peer}
       name={peer.name} restarting={others.pending.includes(peer.id)}
       version={peer.release ? peer.ready : null} disabled={busy} onClick={() => void others.requestOne(peer)} />)}
-    {!error && (local.canInstall || others.ready.length > 0) &&
-      <div className="px-2.5 py-1 text-[11px] text-muted">Scarlet restarts on the selected computer.</div>}
+    {!error && hasReady &&
+      <div className="px-2.5 py-1 text-[11px] text-muted">Scarlet restarts after each update.</div>}
     {(error || check.failed) && <div role="alert" className="px-2.5 py-1 text-xs text-warn break-words">
       {error || (typeof check.status === "string" && check.status)}
     </div>}
     <div role="separator" className="my-1 border-t border-line" />
-    <MenuItem to="/settings#updates" onClick={close}><Icon name="settings" />Update details</MenuItem>
+    <div role="presentation" className="flex items-center gap-2.5 pr-2.5">
+      <MenuItem to="/settings#updates" onClick={close}><Icon name="settings" />Update details</MenuItem>
+      {hasReady && <button type="button" role="menuitem" className={updateLink} disabled={busy}
+        onClick={() => void updateAll(updates)}>Update all</button>}
+    </div>
   </>;
 }
 

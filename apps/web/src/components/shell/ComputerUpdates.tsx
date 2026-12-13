@@ -15,6 +15,11 @@ function readyCount({ local, others }: UpdateTargets) {
   return others.ready.length + Number(local.canInstall);
 }
 
+export function updateAll({ local, others }: UpdateTargets) {
+  if (!local.canInstall) return others.request();
+  return local.install(others.ready.length ? others.request : undefined);
+}
+
 function ComputerRow({ device, here, installed, nextVersion, status, warn, working, progress, children }: {
   device: Pick<ComputerUpdate, "name" | "kind" | "unavailable">; here?: boolean; installed: string; nextVersion?: string | null;
   status: UpdateStatusText; warn?: boolean; working?: boolean; progress?: number; children?: ReactNode;
@@ -80,7 +85,7 @@ function UpdateActions({ local, others, check }: UpdateControls) {
       {others.visible ? "Check all" : "Check"}
     </button>
     {readyCount({ local, others }) > 1 && <button type="button" className="btn-primary" disabled={busy}
-      onClick={() => local.canInstall ? local.install(others.request) : others.request()}>Update all</button>}
+      onClick={() => void updateAll({ local, others })}>Update all</button>}
   </div>;
 }
 

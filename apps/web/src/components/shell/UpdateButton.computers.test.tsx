@@ -47,6 +47,8 @@ const trigger = () => container.querySelector<HTMLButtonElement>('button.update-
 const press = (button: HTMLButtonElement) => act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0); });
 const named = (name: string) => page().querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
 const group = () => page().querySelector<HTMLButtonElement>(".computer-update-actions .btn-primary")!;
+const menuAll = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
+  .find(button => button.textContent === "Update all")!;
 const refresh = () => act(async () => {
   window.dispatchEvent(new Event("scarlet:device-change"));
   await vi.advanceTimersByTimeAsync(5000);
@@ -329,11 +331,41 @@ it("records local laptop identity from /updates and keeps the laptop icon even w
     .toEqual([`v${__SCARLET_VERSION__}`, "No update ready"]);
 });
 
+it("offers Update all with one ready computer and skips blocked computers", async () => {
+  listed = [studio, blocked];
+  await open();
+  await press(trigger());
+  expect(menuAll().getAttribute("role")).toBe("menuitem");
+  await press(menuAll());
+  expect(requests).toEqual([{ ids: [studio.id], offers: [offer(studio)] }]);
+  expect(desktop.restartForUpdate).not.toHaveBeenCalled();
+});
+
+it("updates only this computer from Update all when no linked computer is ready", async () => {
+  listed = [];
+  status.mockResolvedValue({ ready: "1.5.0", building: null, source: "release" });
+  await open();
+  await press(trigger());
+  await press(menuAll());
+  expect(requests).toEqual([]);
+  expect(desktop.restartForUpdate).toHaveBeenCalledWith("1.5.0");
+});
+
+it("requests all ready computers from the menu before restarting here", async () => {
+  listed = [studio, mini];
+  status.mockResolvedValue({ ready: "1.5.0", building: null, source: "release" });
+  await open();
+  await press(trigger());
+  await press(menuAll());
+  expect(requests).toEqual([{ ids: [studio.id, mini.id], offers: [offer(studio), offer(mini)] }]);
+  expect(desktop.restartForUpdate).toHaveBeenCalledWith("1.5.0");
+});
+
 it("updates only the linked computer selected in the header menu", async () => {
   listed = [studio, mini];
   await open();
   await press(trigger());
-  const actions = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')];
+  const actions = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button[aria-label]')];
   expect(actions.map(button => button.getAttribute("aria-label"))).toEqual(["Update Mac Studio", "Update Mac mini"]);
   expect(actions.map(button => button.previousElementSibling?.lastElementChild?.textContent)).toEqual(["v1.5.0", "v1.4.9"]);
   expect(actions.map(button => button.parentElement?.querySelector(".computer-icon")?.getAttribute("title"))).toEqual(["Mac Studio", "Mac mini"]);
@@ -361,12 +393,13 @@ it("keeps the menu open as each computer finishes its own download", async () =>
   await refresh();
   expect(progress()).toEqual([["This computer", "42"]]);
   expect(menu.querySelector("button")?.getAttribute("aria-label")).toBe("Update Mac Studio");
+  expect(menuAll().disabled).toBe(false);
   expect(trigger().textContent).toBe("Update Scarlet 42%");
   status.mockResolvedValue({ ready: "1.5.0", building: null, source: "release" });
   await refresh();
   expect(document.querySelector('[role="menu"]')).toBe(menu);
   expect(progress()).toEqual([]);
-  expect(menu.querySelectorAll("button")).toHaveLength(2);
+  expect([...menu.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Update", "Update", "Update all"]);
   expect(trigger().textContent).toBe("Update Scarlet");
   expect(requests).toEqual([]);
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
