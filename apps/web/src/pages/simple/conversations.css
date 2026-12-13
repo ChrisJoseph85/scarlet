@@ -115,11 +115,11 @@
 @media (prefers-reduced-motion: no-preference) {
   [data-workspace] .review-poster-shimmer { animation: review-shimmer-in 200ms ease-out backwards; }
   [data-workspace] .review-poster-shimmer-swirl::before {
-    animation: review-poster-shimmer-cw var(--work-duration) linear var(--work-delay) infinite;
+    animation: review-poster-shimmer-cw 3.2s linear infinite;
   }
   [data-workspace] .review-poster-shimmer-counter::before,
   [data-workspace] .review-poster-shimmer-rim::before {
-    animation: review-poster-shimmer-ccw var(--work-duration) linear var(--work-delay) infinite;
+    animation: review-poster-shimmer-ccw 3.2s linear infinite;
   }
 }
 @media (prefers-reduced-motion: reduce) {

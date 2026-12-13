@@ -180,7 +180,7 @@ export function ReviewRail({ conversations, projectId, store, headingHost, open,
           : busy ? "Working…" : paused ? "Paused" : "Queued"}</WorkingText>
       </> : undefined;
       return <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} subtitle={r.subtitle} answer={section === "you" ? r.answer : undefined} answerTime={r.answerTime}
-        work={work} working={busy} selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />;
+        work={work} working={busy && open.working && !hidden} selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />;
     });
   const reviewQuestions = conversationRows("you"), doneQuestions = conversationRows("done");
   const workingConversations = conversationRows("working");
@@ -318,7 +318,7 @@ export function ReviewRail({ conversations, projectId, store, headingHost, open,
           ? thread?.tasks.find(t => t.id === row.workingRunId)
           : undefined;
         const posterTask = hasThumbnailContext(matchedTask) ? matchedTask : rootTask ?? matchedTask;
-        const posterWorking = inlineWork ? row.busy : workingState === "busy";
+        const posterWorking = expanded && !hidden && (inlineWork ? row.busy : workingState === "busy");
         const poster = expanded && row.placeLabel && conversations.workingThumbnail
           ? <WorkingRowPoster task={posterTask} activeTaskId={activeTask ? activeTask.id : undefined}
               chat={request && request.tasks.length > 1} outcome={posterOutcome} working={posterWorking}

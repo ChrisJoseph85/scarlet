@@ -285,15 +285,25 @@ it("always renders a thumbnail swirl and shimmer on busy Working rows, respects 
         }),
       ],
     });
-    let seed = 0;
-    vi.spyOn(Math, "random").mockImplementation(() => (++seed % 10) / 10);
-    const render = () => act(async () => root.render(
+    const rotations: Animation[] = [];
+    const entrances: Animation[] = [];
+    vi.spyOn(Element.prototype, "getAnimations").mockImplementation(function (this: Element, options) {
+      if (!this.matches(".review-poster-shimmer") || !options?.subtree) return [];
+      const animations = ["review-shimmer-in", "review-poster-shimmer-cw", "review-poster-shimmer-ccw"]
+        .map(animationName => Object.assign(new Animation(), { animationName, startTime: 100 + rotations.length }));
+      entrances.push(animations[0]!);
+      rotations.push(...animations.slice(1));
+      return animations;
+    });
+    const render = (working: boolean) => act(async () => root.render(
       <div data-workspace="">
-        <ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working: true, done: false }} onOpen={() => {}} onStopWorking={() => {}} />
+        <ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working, done: false }} onOpen={() => {}} onStopWorking={() => {}} />
       </div>,
     ));
 
-    await render();
+    await render(false);
+    expect(container.querySelector(".review-poster-shimmer")).toBeNull();
+    await render(true);
     const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
     expect(rows).toHaveLength(3);
     // Every busy Working row renders the swirl and shimmer overlay on its thumbnail even without a statusWord or value.
@@ -304,14 +314,10 @@ it("always renders a thumbnail swirl and shimmer on busy Working rows, respects 
     expect(rows[1]!.querySelector(".review-poster-shimmer .review-poster-shimmer-counter")).not.toBeNull();
     expect(rows[1]!.querySelector(".review-poster-shimmer .review-poster-shimmer-rim")).not.toBeNull();
 
-    // Frames start apart and drift independently, without jumping on a progress update.
-    const timings = () => [...container.querySelectorAll<HTMLElement>(".review-poster-shimmer")]
-      .map(({ style }) => [style.getPropertyValue("--work-delay"), style.getPropertyValue("--work-duration")]);
-    const initial = timings();
-    expect(new Set(initial.map(([delay]) => delay)).size).toBe(3);
-    expect(new Set(initial.map(([, duration]) => duration)).size).toBe(3);
-    await render();
-    expect(timings()).toEqual(initial);
+    // All three frames share a clock, even when they arrive at different times. Their entry fades stay local.
+    expect(rotations.map(a => a.startTime)).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(entrances.map(a => a.startTime)).toEqual([100, 102, 104]);
+    expect(conversationsCss.match(/review-poster-shimmer-c?cw 3\.2s linear infinite/g)).toHaveLength(2);
 
     // A revision keeps its own visible status and a single Stop control.
     const revision = rows[2]!;
