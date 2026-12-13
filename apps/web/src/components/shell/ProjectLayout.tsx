@@ -25,6 +25,10 @@ import { ProjectDeskContext } from "./ProjectDeskContext";
 import { LibraryOpen } from "./openFromLibrary";
 import { BootSplash, startup } from "./BootSplash";
 import { DesktopAgents } from "./DesktopSettings";
+import { useAgentAvailability } from "../agent/AgentChip";
+import { useHostsStore } from "../../stores/hosts";
+import { recordOnboarding } from "../../lib/onboarding";
+import { FirstSignInPlans, signedInForOnboarding } from "../../pages/projects/FirstSignIn";
 import { ModelSettings } from "./ModelSettings";
 import { ProviderSettings } from "./ProviderSettings";
 import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
@@ -36,6 +40,18 @@ const SkillCreator = lazy(async () => ({ default: (await import("../../pages/Ski
 
 /** How often the editor's place in the project is written down. A quit loses at most this much of where they got to. */
 const PLACE_EVERY_MS = 2000;
+
+/** A newly discovered API key isn't confirmation of the browser sign-in the editor requested. */
+function DraftSignIn({ onReady }: { onReady(): void }) {
+  const agent = useAgentAvailability("project").effective?.agent;
+  const ready = useHostsStore(s => !!agent && s.hosts.some(h => h.online &&
+    h.agents.some(a => a.id === agent && signedInForOnboarding(a))));
+  useEffect(() => { if (ready) onReady(); }, [ready, onReady]);
+  return <div className="text-center text-[13px] leading-relaxed text-muted">
+    <FirstSignInPlans progress={recordOnboarding} />
+    <p className="mt-5">Your draft will be here for you to review and send.</p>
+  </div>;
+}
 
 function TrashedProjectView({ project }: { project: TrashedProject }) {
   const [restoring, setRestoring] = useState(false);
@@ -359,6 +375,8 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
     void navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash }, { replace: true });
   };
   const setup = useUiStore((s) => s.agentSetupOpen);
+  const setupTitle = setup === "models" ? "Choose models" : setup === "send" ? "Sign in to send"
+    : setup === "subscription" ? "Sign in with a subscription" : "Sign in";
   const wsStatus = useUiStore((s) => s.wsStatus);
   const closeSetup = () => {
     const ui = useUiStore.getState();
@@ -521,11 +539,11 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
       <Modal
         open={!remoteDevice && !!setup}
         onClose={closeSetup}
-        title={setup === "models" ? "Choose models" : "Sign in"}
+        title={setupTitle}
         width={560}
         footer={<button className="btn-primary" onClick={closeSetup}>Back to project</button>}
       >
-        {setup === "models" ? (
+        {setup === "send" || setup === "subscription" ? <DraftSignIn onReady={closeSetup} /> : setup === "models" ? (
           <div className="space-y-4">
             <ModelSettings onSignIn={() => useUiStore.getState().setAgentSetupOpen(true)} />
             <ProviderSettings />

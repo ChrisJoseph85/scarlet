@@ -473,6 +473,33 @@ mod tests {
         assert_eq!((g.logged_in, g.auth.as_deref()), (Some(true), Some(API_KEY)));
     }
 
+    #[tokio::test]
+    async fn browser_sign_in_takes_priority_without_removing_the_editors_keys() {
+        let env = HashMap::from([
+            ("ANTHROPIC_API_KEY".into(), "test-claude".into()),
+            ("OPENAI_API_KEY".into(), "test-openai".into()),
+        ]);
+        let models = HashMap::new();
+        let o = DetectOptions { env: &env, home: PathBuf::from("/nonexistent-home"), models: &models };
+        let mut io = ScriptIo {
+            claude_status: (1, r#"{"loggedIn":false}"#),
+            codex_status: (1, "Not logged in"),
+            gemini_models: (1, ""),
+        };
+        for agent in [detect_claude(&io, &o).await, detect_codex(&io, &o).await] {
+            assert_eq!(agent.auth.as_deref(), Some(API_KEY));
+            assert_eq!(runner_env(&agent.id, std::slice::from_ref(&agent), &env), env);
+        }
+        io.claude_status = (0, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#);
+        io.codex_status = (0, "Logged in using ChatGPT");
+        for agent in [detect_claude(&io, &o).await, detect_codex(&io, &o).await] {
+            assert_eq!(agent.auth.as_deref(), Some(SUBSCRIPTION));
+            let run = runner_env(&agent.id, std::slice::from_ref(&agent), &env);
+            assert!(!has_api_key(&agent.id, &run));
+            assert!(has_api_key(&agent.id, &env));
+        }
+    }
+
     #[test]
     fn runner_env_drops_api_keys_only_on_subscription() {
         let mut env = HashMap::new();

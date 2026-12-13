@@ -1,3 +1,4 @@
+import { requireVideoTools } from "../../lib/videoTools";
 import type { DeviceIdentity } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
 import { useMemo, useState } from "react";
@@ -92,6 +93,7 @@ export function LinkedVideosModal({ devices, projectId, existingMedia, onClose }
     setBusy(true);
     setError(undefined);
     try {
+      if (!await requireVideoTools()) return;
       await receiveLinkedVideos(projectId, selected, id => setSelected(prev => prev.filter(video => video.device.id !== id)));
       onClose();
     } catch (e) {

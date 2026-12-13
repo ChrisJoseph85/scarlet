@@ -122,12 +122,14 @@ function WorkingRowPoster({ task, activeTaskId, chat, outcome, working, resolve 
   return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} working={working} />;
 }
 
-export function ReviewRail({ conversations, projectId, store, headingHost, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
+export function ReviewRail({ conversations, projectId, store, headingHost, sample, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
   projectId: string;
   conversations: ConversationList;
   store: RailStore;
   /** Show the live count between Projects and the tools while the list is in view. */
   headingHost?: HTMLElement | null;
+  /** The original cut of the bundled sample, while it is still the video on screen. */
+  sample?: { changeId: string; before: number; after: number };
   open: { working: boolean; done: boolean };
   onOpen(section: "working" | "done", open: boolean): void;
   /** What is open on the card, so its row is kept in view. */
@@ -445,6 +447,10 @@ export function ReviewRail({ conversations, projectId, store, headingHost, open,
       </div>
     </>;
   };
+  // Start inside the clip so Before and After both have speech on either side of the cut.
+  const example = sample && doneInTimelineOrder(sections).find(row =>
+    row.editRef?.changeId === sample.changeId && row.editRef.beforeCut && row.open && !row.rejected &&
+    row.at > 0 && row.at < sample.after - 1);
   const heading = <h2 className={need ? "review-sec" : "review-sec is-none"} data-tauri-drag-region="deep" hidden={hidden}>
     {sectionLabel("Needs review", need)}
   </h2>;
@@ -458,6 +464,16 @@ export function ReviewRail({ conversations, projectId, store, headingHost, open,
         {!reading && !hasYouRows && (
           working > 0 || nothing
             ? <p className="simple-review-empty">{nothing ? "Edits Scarlet makes show up here." : "Nothing waits on you."}</p>
+            : sample && example ? <div className="px-1 py-4 text-[14px] leading-relaxed">
+              {/* Use the original clip’s rounded length and the finished time shown on the player clock. */}
+              <p>I cut this from {Math.round(sample.before)} to {Math.floor(sample.after)} seconds.</p>
+              {selected
+                ? <p className="mt-1 text-[13px] text-muted">Compare Before and After under the video.</p>
+                : <button type="button" className="btn-ghost mt-2" onClick={letGo(() => {
+                  onOpen("done", true);
+                  example.open?.();
+                })}><Icon name="play" size={11} />See what changed</button>}
+            </div>
             : <p className="review-rail-end">That’s everything for now</p>
         )}
       </div>

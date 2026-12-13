@@ -1142,7 +1142,7 @@
  },
  "request": {
   "message": "Make it about 30 seconds",
-  "summary": "It now runs about 31 seconds. Press a cut to see what it took out, compare Before and After, and keep or reject it."
+  "summary": "I cut this from 44 to 31 seconds. All four cuts are already applied. Open a cut in Done to compare Before and After."
  },
  "cuts": [
   {

@@ -4,6 +4,8 @@ Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) li
 
 By default, Enter sends a message and Shift+Enter starts a new line. With Ctrl+Enter (⌘Enter on Mac) selected in Settings → Shortcuts, Enter starts a new line. Enter and Tab still complete skill and style names, and a complete command follows the chosen send shortcut.
 
+In a local project with no account connected, a draft ready to send offers “Sign in to send”. That button and the usual send shortcut open the same Claude, ChatGPT and Google choices as [first sign-in](first-run.md). The draft, its target and attachments stay in place. The editor reviews and sends it after signing in. If the first request will use a key, the box names the provider, says “API key (pay per use)” and offers “Use a subscription”. Notes need no account.
+
 While files are transferring into a project, typing a request that will wait for them shows “Send now. Scarlet will start after the transfer finishes.” inside the message box. After sending, the box says “Request queued until the transfer finishes.” while the transfer holds the request. An open conversation keeps its existing queue status instead. Notes, answers and revisions keep their usual prompts.
 
 With Prompt suggestions on in Settings → General, Scarlet can offer a follow-up after a reply. It appears in dim text in the empty message box with a small Tab button. Pressing Tab or clicking the button puts the words in the box for editing. Only the usual send shortcut or button sends them. Typing or pressing Esc dismisses the suggestion for that reply. Questions, Notes mode, attached files and messages aimed at a specific edit or moment keep their own prompts.

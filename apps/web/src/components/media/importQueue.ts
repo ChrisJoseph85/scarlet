@@ -1,3 +1,4 @@
+import { requireVideoTools } from "../../lib/videoTools";
 import { create } from "zustand";
 import { importLinkFilename, ScarletApiError, type ProjectSummary } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
@@ -126,18 +127,21 @@ export function enqueueImports(projectId: string, sources: string[], matchFormat
   addPendingImports(projectId, sources, !!matchFormat);
   appLog("import", "queued", { project: projectId, count: sources.length, links: sources.filter(isLink).length, first: !!matchFormat });
   update(projectId, state => ({ pending: state.pending + sources.length }));
+  // Reserve the batch before waiting so a project reopen or a second drop cannot enqueue it twice.
+  const ready = requireVideoTools();
   const remaining = [...sources];
   const job = (queues.get(projectId) ?? Promise.resolve()).then(async () => {
+    const proceed = await ready;
     while (remaining.length) {
       const source = remaining.shift()!;
       const id = seq++;
       const name = filename(source);
       const download = isLink(source) ? new AbortController() : undefined;
-      let keepPending = disconnected.has(projectId);
+      let keepPending = proceed && disconnected.has(projectId);
       let expandedCount = 0;
       let wasDirectory = false;
       try {
-        if (keepPending) continue;
+        if (!proceed || keepPending) continue;
         // The engine leaves the format to the batch's match, or to another batch's still waiting.
         const deferFormat = !!matchFormat || pendingImports(projectId).some(i => i.setsFormat);
         const current: LocalImport = { projectId, name, path: source, position: 1, total: 1 };

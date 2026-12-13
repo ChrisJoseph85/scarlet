@@ -49,7 +49,8 @@ export function DrivePicker({ device, deviceName, initial = [], onChoose, onClos
   device?: string;
   deviceName?: string;
   initial?: ConnectorFile[];
-  onChoose(files: ConnectorFile[]): void | Promise<void>;
+  /** A cancelled prerequisite leaves the same files selected for another try. */
+  onChoose(files: ConnectorFile[]): void | Promise<void | false>;
   onClose(): void;
 }) {
   const drive = useMemo(() => connectors(device), [device]);
@@ -156,7 +157,7 @@ export function DrivePicker({ device, deviceName, initial = [], onChoose, onClos
     setBusy(true);
     setSubmitError("");
     try {
-      await onChoose(selected);
+      if (await onChoose(selected) === false) return setBusy(false);
       onClose();
     } catch (e) {
       setSubmitError(errorMessage(e));

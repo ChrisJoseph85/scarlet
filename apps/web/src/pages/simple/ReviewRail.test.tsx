@@ -125,6 +125,36 @@ it("lists every safe edit as a row of its own in Done, each at its own time, and
   store.dispose();
 });
 
+it("opens an interior cut from the original sample and guides the comparison only there", async () => {
+  const store = new RailStore();
+  const cuts = [0, 25, 27, 31].map((at, i) => {
+    const row = graphic(i, at, `Sample cut ${i}`, { editKind: "cut" });
+    row.editRef = { ...row.members[0]!.edit, kind: "cut", beforeCut: { version: "original", removed: { start: at, end: at + 1 } } };
+    return row;
+  });
+  store.report("t1", { threadOrder: 0, listLoaded: true, rows: cuts });
+  const onOpen = vi.fn();
+  const render = (changeId: string, selected?: string) => act(async () => root.render(
+    <ReviewRail projectId={PRJ} store={store} conversations={emptyConversations()} open={{ working: false, done: false }}
+      onOpen={onOpen} selected={selected} sample={{ changeId, before: 43.71, after: 31.53 }} />,
+  ));
+  await render("another");
+  expect(container.textContent).not.toContain("See what changed");
+  await render("chg");
+  expect(container.textContent).toContain("I cut this from 44 to 31 seconds.");
+  expect(container.querySelector(".review-rail-end")).toBeNull();
+  const button = container.querySelector<HTMLButtonElement>(".review-rail-list button")!;
+  expect(button.textContent).toContain("See what changed");
+  await act(async () => button.click());
+  expect(onOpen).toHaveBeenCalledWith("done", true);
+  expect(cuts[0]!.open).not.toHaveBeenCalled();
+  expect(cuts[1]!.open).toHaveBeenCalledOnce();
+  await render("chg", cuts[1]!.key);
+  expect(container.textContent).toContain("Compare Before and After under the video.");
+  expect(container.textContent).not.toContain("See what changed");
+  store.dispose();
+});
+
 it("shows the empty state and Done count but hides Working until something is underway", async () => {
   const store = new RailStore();
   await show(store);

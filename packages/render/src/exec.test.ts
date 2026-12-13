@@ -112,6 +112,10 @@ it.skipIf(process.platform !== "darwin")("uses the FFprobe beside FFmpeg, and pa
     expect(only.resolveFfprobe()).toBe(join(stale, "ffprobe"));
     await expect(only.runCapture(only.resolveFfprobe(), ["-v", "error", ...only.LOCAL_MEDIA_INPUT, "clip.mp4"]))
       .rejects.toThrow(/^The copy of FFprobe Scarlet found is too old to open videos.*Install FFmpeg.*restart Scarlet/);
+
+    // A first import can continue in this same engine once the installer supplies a working pair.
+    await writeFile(join(helper, "ffprobe"), "#!/bin/sh\necho helper\n", { mode: 0o755 });
+    expect(only.resolveFfprobe()).toBe(join(helper, "ffprobe"));
   } finally {
     vi.doUnmock("node:sea");
     vi.unstubAllEnvs();
@@ -123,7 +127,7 @@ it.skipIf(process.platform !== "darwin")("uses the FFprobe beside FFmpeg, and pa
 it("says what to do about a media tool too old to open files, and nothing about other failures", () => {
   const said = "Failed to set value 'file' for option 'protocol_whitelist': Option not found\n";
   expect(outdatedMediaToolMessage("C:\\Tools\\ffprobe.exe", said, "win32")).toBe(
-    "The copy of FFprobe Scarlet found is too old to open videos (it’s from before 2016). Click Install FFmpeg on the Projects screen or in Settings > General. Then restart Scarlet and try again.");
+    "The copy of FFprobe Scarlet found is too old to open videos (it’s from before 2016). Click Install FFmpeg on the Projects screen or in Settings > Media. Then restart Scarlet and try again.");
   expect(outdatedMediaToolMessage("/usr/bin/ffmpeg", "Unrecognized option 'format_whitelist'.", "linux")).toMatch(/^The copy of FFmpeg .*package manager/);
   expect(outdatedMediaToolMessage("ffprobe", "clip.mp4: Invalid data found when processing input")).toBeUndefined();
   expect(outdatedMediaToolMessage("ffprobe", "Failed to set value 'x' for option 'bogus': Option not found")).toBeUndefined();
@@ -353,9 +357,9 @@ describe("what a build offers", () => {
   it("says in plain words what an FFmpeg without text drawing stops and how to install one that has it", () => {
     const mac = missingTextFilterMessage("draw the video’s captions", "darwin");
     expect(mac).toBe("This copy of FFmpeg can’t draw text, so Scarlet can’t draw the video’s captions. "
-      + "Click Install FFmpeg on the Projects screen or in Settings > General. Then restart Scarlet and try again.");
+      + "Click Install FFmpeg on the Projects screen or in Settings > Media. Then restart Scarlet and try again.");
     expect(missingTextFilterMessage("draw the video’s captions", "win32"))
-      .toContain("Click Install FFmpeg on the Projects screen or in Settings > General.");
+      .toContain("Click Install FFmpeg on the Projects screen or in Settings > Media.");
     expect(missingTextFilterMessage("draw the video’s captions", "linux")).toContain("libfreetype");
   });
 

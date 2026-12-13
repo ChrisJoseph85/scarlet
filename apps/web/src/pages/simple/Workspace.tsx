@@ -3690,8 +3690,12 @@ export function Workspace() {
   const projectListCount = useProjectStore(s => s.list.length);
   const projectListReady = useProjectStore(s => s.listStatus === "ready");
   const isSampleTask = useCallback((task: Task) => task.context.sample || task.id === sampleThreadId, [sampleThreadId]);
-  const sampleProject = useMemo(() => current.tasks.some(isSampleTask), [current.tasks, isSampleTask]);
+  const sampleTask = useMemo(() => current.tasks.find(isSampleTask), [current.tasks, isSampleTask]);
   const hasRealProjectRequest = ordered.some(t => !(t.tasks.length > 0 && t.tasks.every(isSampleTask)));
+  // The comparison describes the bundled edit only. Once the editor changes the video, keep just the import shortcut.
+  const sampleChange = sampleTask && !hasRealProjectRequest && head && timeline?.version === head
+    ? changes.find(c => c.taskId === sampleTask.id && (c.appliedVersion ?? c.toVersion) === head) : undefined;
+  const sampleDuration = sampleChange && media.length === 1 ? media[0]?.duration : undefined;
   const newToScarlet = editorRequests !== null
     ? editorRequests < STARTER_REQUEST_LIMIT
     : editorUsageLoaded && projectListReady && projectListCount <= 1;
@@ -3943,6 +3947,8 @@ export function Workspace() {
     {!queueByComposer && !notesMode && queueRows}
   </div>;
   const reviewList = <ReviewRail projectId={current.id} store={rail} headingHost={reviewHeadingHost} hidden={notesMode || !!conversation}
+    sample={sampleChange && sampleDuration && cutDuration
+      ? { changeId: sampleChange.id, before: sampleDuration, after: cutDuration } : undefined}
     conversations={{
       rows: conversations.rows, selected: conversation?.id, selectedRow: conversations.focus?.row.key, open: openConversation, close: closeConversation,
       // Sample the full composited video frame (layers, framing, graphics, captions), clamping end-of-video edits to the last frame.
@@ -3992,7 +3998,7 @@ export function Workspace() {
             transcript={transcript} escClosesTranscript={escClosesTranscript && !hasMarkedRange} setTranscript={setTranscript}
             setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
             exportReady={exportReady} />
-          {sampleProject && !notesMode && <SampleProjectStart key={current.id} notice={notice} local={local}
+          {sampleTask && !notesMode && <SampleProjectStart key={current.id} notice={notice} local={local}
             firstProject={projectListReady && projectListCount === 1} />}
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}
           {panel === "transitions" && <TransitionsPanel onClose={() => setPanel(null)} />}

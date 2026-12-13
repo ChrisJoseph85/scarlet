@@ -1,3 +1,4 @@
+import { requireVideoTools } from "../../lib/videoTools";
 import type { DeviceIdentity } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import { useBeforeUnloadGuard } from "../../lib/uiHooks";
@@ -167,7 +168,8 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   };
   const deferredRemoteFormat = useRef(false);
   const create = async () => {
-    if (busy || unavailable) return;
+    if (busyRef.current || unavailable) return;
+    busyRef.current = true;
     settledSavedHome.current = true;
     setBusy(true);
     setErr(null);
@@ -198,6 +200,8 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
         window.location.assign(projectAddress(project.id, remoteDevice.id, files.length > 0 || remoteFiles.length > 0 || queued.current));
         return;
       }
+      // Hold the selection here until this computer can read it. A blank project needs no video tools.
+      if (!activeDevice && (files.length || remoteFiles.length || driveFiles.length) && !await requireVideoTools(empty)) return;
       const project = startedProject ?? await createProject({ name: name.trim() || "Untitled project" });
       if (remoteFiles.length) {
         // A retry after one computer accepted its batch must not create another project or send that batch again.
@@ -218,6 +222,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     } catch (e) {
       setErr(errorMessage(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
