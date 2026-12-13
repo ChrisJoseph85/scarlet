@@ -477,9 +477,10 @@ export function inspectionRoutes(ctx: Ctx) {
         const clipOf = (picture?: { file: string; start: number }) => encode(file, range,
           { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), picture, tempDir, signal });
         checkRoom();
-        // The clip is 360 high, so the recording's preview copy shows what its original would and decodes far faster.
-        // An HDR recording is read from its original, which the clip tone-maps.
-        const copy = media.color?.hdr ? undefined : await previewCopyByTime(ctx.paths.media(project.id), media, Math.min(360, media.height ?? 0), signal).catch(() => undefined);
+        // A short watch can fit inside one published checkpoint while the whole copy is still being made.
+        // Only the picture comes from the copy. HDR needs the original picture for tone mapping.
+        const copy = media.color?.hdr ? undefined : await previewCopyByTime(ctx.paths.media(project.id), media,
+          Math.min(360, media.height ?? 0), signal, range).catch(() => undefined);
         if (!copy) return clipOf();
         return clipOf(copy).catch((err: Error) => {
           signal.throwIfAborted();

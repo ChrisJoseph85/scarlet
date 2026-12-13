@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { previewPixelHeight, type AudioTrackSelection } from "@scarlet/timeline";
 import { audioMapArgs } from "./audioTrack.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
+import { renderBatch } from "./segmentUtils.js";
 import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { cudaDecodes, cudaFailedOn } from "./cudaDecode.js";
@@ -25,6 +26,8 @@ const PROXY_AUDIO = ["-c:a", "aac", "-b:a", PROXY_AUDIO_BITRATE, "-ac", "2"];
 export interface ProxyOptions {
   /** Directory keyed by source identity and proxy format. */
   checkpointDir?: string;
+  /** Limit simultaneous HEVC hardware sessions. The engine leaves headroom for editing. */
+  checkpointConcurrency?: number;
   /** Current editor demand, in source seconds. Consumed only when a worker can start a part. */
   takePriorityTime?: () => number | undefined;
   /** Seek at input and encode only this source-time window. */
@@ -261,6 +264,10 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
       }
       return todo[atFront ? front++ : back--]!;
     };
+    // A single HEVC decode leaves other Apple media engines idle. Give each session its own
+    // checkpoint, with the same frame clock and encoder. AVC already has its own two-lane policy.
+    const parallel = probe.videoCodec === "hevc" && !probe.color?.hdr && encoder === "h264_videotoolbox" && hardwareDecode
+      ? Math.min(todo.length, 4, Math.floor(opts.checkpointConcurrency ?? 1)) : 1;
     const stopHardware = new AbortController();
     const hardwareSignal = opts.signal ? AbortSignal.any([opts.signal, stopHardware.signal]) : stopHardware.signal;
     const held = new Map<number, Promise<boolean>>();
@@ -278,7 +285,11 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     })();
     try {
       try {
-        while (front <= back) await makePart(takePart(true), video.input, opts.signal);
+        if (parallel > 1) {
+          await renderBatch(todo.length, parallel, opts.signal, (_, signal) => makePart(takePart(true), video.input, signal));
+        } else {
+          while (front <= back) await makePart(takePart(true), video.input, opts.signal);
+        }
         // Then the parts the hardware lane took: one it couldn't make is made here, and the one it is still making is
         // raced, so a slow hardware decode never makes the copy later than the CPU alone would have.
         for (const part of todo) {
@@ -298,6 +309,13 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
         stopHardware.abort();
         await hardwareLane;
         await sound?.stop();
+        // A busy device may still accept one session. All writers have closed and published
+        // parts survive the retry, just as they do when an interrupted import resumes.
+        if (parallel > 1 && error instanceof FfmpegError && !opts.signal?.aborted) {
+          const result = await encodeProxy(input, output, { ...opts, checkpointConcurrency: 1 }, hardwareDecode);
+          result.warnings.unshift(`Could not cache multiple sections at once (${failureReason(error)}); continued one at a time.`);
+          return result;
+        }
         // Awaited here, so the finally below doesn't leave its rejection unheard while it stops the sound.
         return await retry(error);
       }

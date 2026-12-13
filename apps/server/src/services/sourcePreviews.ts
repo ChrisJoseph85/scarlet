@@ -115,7 +115,8 @@ class SourcePreviews {
     if (!mediaSignal) return { status: existing ?? { state: "uncached" } };
     if (mediaSignal.aborted) return { status: request ? { state: "uncached", queued: true } : existing ?? { state: "uncached" } };
     // A direct cache request and the automatic queue both reach this point after asynchronous file checks.
-    if (effectiveRenderLimits(ctx.settings()).lowMemory || !ctx.renders.canStartCache(media.projectId)) {
+    const limits = effectiveRenderLimits(ctx.settings());
+    if (limits.lowMemory || !ctx.renders.canStartCache(media.projectId)) {
       queueSourceProxies(ctx, [media.id]);
       return { status: { state: "uncached", queued: true } };
     }
@@ -130,6 +131,9 @@ class SourcePreviews {
     if (!pressure || pressure.signal.aborted) proxyStops.set(ctx, pressure = new AbortController());
     const signal = AbortSignal.any([mediaSignal, pressure.signal]);
     const job: SourcePlaybackCache = { state: "caching", progress: 0 };
+    // Direct requests can run beside the import queue. Only the first active recording gets
+    // extra sessions, sized to half the normal render budget to leave room for edits.
+    const checkpointConcurrency = this.fullRuns.size ? 1 : Math.max(1, Math.floor(limits.concurrency / 2));
     this.fullJobs.set(file, job);
     const run = ctx.track((async () => {
       const temp = file + "." + randomUUID() + ".part" + ext;
@@ -149,7 +153,7 @@ class SourcePreviews {
         if (identity.missingMovie) await restoreGraphicFile(ctx.paths.media(media.projectId), media, signal);
         await ctx.render.makeProxy(identity.file, temp, {
           height, audioTrack: media.audioTrack, hwaccel: ctx.settings().render.hwaccel, signal,
-          ...(checkpointDir ? { checkpointDir } : {}),
+          ...(checkpointDir ? { checkpointDir, checkpointConcurrency } : {}),
           ...(ext === ".mov" ? { preserveAlpha: true } : {}),
           takePriorityTime: () => takePriorityTime(ctx, media.id),
           onFallback: stage => ctx.log(`[media] proxy_fallback ${target} stage=${stage}`),
