@@ -445,8 +445,8 @@ async function computeGraphicRenderHash(
   params: { width: number; height: number; scale: number; fps: number; duration: number; outputScale: number; sourcePictures: string[] },
 ): Promise<string> {
   const hash = createHash("sha256");
-  // Earlier renders can lack a readability warning for tightly spaced screenshot text.
-  hash.update("scarlet-graphic-v6\0");
+  // Earlier renders can have lost brief moments of transparency between opacity samples.
+  hash.update("scarlet-graphic-v7\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
   hash.update(html);

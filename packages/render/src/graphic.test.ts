@@ -523,6 +523,35 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(twoFrames[1]![0]).toBeGreaterThan(230);
   });
 
+  it("keeps a one-frame opening between opacity samples in the second worker", async () => {
+    const htmlFile = path.join(dir, "brief-opening.html");
+    await fs.writeFile(htmlFile, `<!doctype html><body style="margin:0">
+      <canvas width="160" height="90" style="display:block"></canvas><script>
+      const g = document.querySelector("canvas").getContext("2d");
+      window.scarletSeek = t => {
+        g.fillStyle = "red";
+        g.fillRect(0, 0, 160, 90);
+        if (Math.round(t * 10) === 6) g.clearRect(30, 30, 8, 8);
+      };
+      window.scarletSeek(0);
+    </script></body>`);
+    const previous = path.join(dir, "brief-opening.mp4");
+    await fs.writeFile(previous, "previous render");
+    const progress: number[] = [];
+    const result = await renderGraphic({
+      htmlFile, width: 160, height: 90, fps: 10, duration: 1, pages: 2,
+      output: path.join(dir, "brief-opening.mov"), autoFormat: true, onProgress: p => progress.push(p),
+    });
+    expect(result.format).toBe("mov");
+    expect(await alpha(result.output)).toEqual([255, 255, 255, 255, 255, 255, 0, 255, 255, 255]);
+    expect(progress).toEqual([...progress].sort((a, b) => a - b));
+    expect(progress.at(-1)).toBe(1);
+    expect(await fs.readFile(previous, "utf8")).toBe("previous render");
+    expect((await fs.readdir(dir)).filter(name => name.startsWith("brief-opening.")).sort()).toEqual([
+      "brief-opening.html", "brief-opening.mov", "brief-opening.mp4",
+    ]);
+  });
+
   it("autoFormat detects full-screen gradient/SVG/canvas opaque graphics, compacts all-identical scripted graphics to PNG, and records static holds", async () => {
     // 1. Full-viewport linear-gradient with transparent background-color saves as opaque MP4.
     const gradHtml = path.join(dir, "auto-gradient.html");
