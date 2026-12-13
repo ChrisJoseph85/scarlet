@@ -83,6 +83,19 @@ it("keeps selections over pages and searches, ignores late results, and retries 
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("keeps the selection when video setup is cancelled and accepts a second submission", async () => {
+  const choose = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(undefined);
+  const close = vi.fn();
+  await act(async () => root.render(<DrivePicker onClose={close} onChoose={choose} />));
+  await act(async () => boxes()[0]!.click());
+  await act(async () => button("Add 1 file").click());
+  expect(close).not.toHaveBeenCalled();
+  expect(boxes()[0]!.checked).toBe(true);
+  await act(async () => button("Add 1 file").click());
+  expect(choose.mock.calls[1]![0]).toBe(choose.mock.calls[0]![0]);
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it("lets the editor connect locally and loads files only after sign-in", async () => {
   status.mockResolvedValueOnce({ connected: false });
   await act(async () => root.render(<DrivePicker onClose={vi.fn()} onChoose={vi.fn()} />));

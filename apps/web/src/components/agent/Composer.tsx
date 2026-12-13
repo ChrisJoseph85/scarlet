@@ -6,9 +6,9 @@ import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
 import { IS_DESKTOP, IS_MOCK, activeDevice, api, errorMessage, localApi } from "../../lib/client";
-import { useLocalHost } from "../shell/AgentSignIn";
+import { canSignIn, KEY_PROVIDER, useLocalHost } from "../shell/AgentSignIn";
 import { useActiveComputer } from "../../lib/activeComputer";
-import { useHostsStore } from "../../stores/hosts";
+import { isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { PageCovered } from "../../lib/pageVisibility";
 import { readSettings } from "../../lib/settingsSaves";
 import { player } from "../../lib/player";
@@ -219,7 +219,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       : `${modelReport.mainIssue.message} Choose another model.`
     : availability.unavailableReason;
   const localHost = useLocalHost();
-  const unavailableReason = useModelsConnecting(availability, localHost) ? CONNECTING_REASON : specificUnavailableReason;
+  const connecting = useModelsConnecting(availability, localHost);
+  const unavailableReason = connecting ? CONNECTING_REASON : specificUnavailableReason;
   const requestLimit = !activeComputer.remote && !IS_MOCK && localHost?.connected && effective
     ? localHost.requestLimitsReached?.[effective.agent] : undefined;
   const [busy, setBusy] = useState(false);
@@ -320,6 +321,9 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   // An answer goes to the agent that asked. Anything else needs an agent and a model to send to.
   // A note goes to no model, so it can be saved with none signed in.
   const unavailable = !noteMode && none && (!question || availability.missing);
+  // Only a signed-out local project can be fixed here. Refreshing, offline and pinned models keep their own recovery.
+  const signInToSend = unavailable && !rewording && !IS_MOCK && !activeComputer.remote && !connecting && availability.needsSignIn
+    && localHost?.agents.some(a => canSignIn(a.id)) && !localHost.agents.some(isConfiguredAgent);
   const blockingHelperIssues: SelectedModelIssue[] = !noteMode && !rewording && !question && !unavailable
     ? modelReport.activeHelperIssues.filter((i) => i.explicit)
     : [];
@@ -510,6 +514,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     // nowhere can be told from one that went.
     const ignored = !text ? "empty" : !noteMode && text === "/" ? "slash-only" : !noteMode && text === "@" ? "at-only" : onlyTime ? "time-only" : busy ? "still-sending" : (recording || micState !== "idle") ? "recording" : speech.busy ? "listening" : undefined;
     if (ignored) return requestLog("send-ignored", { reason: ignored, ...sendFields("typed", text.length) });
+    // Leave the draft, its target and attachments in place. Sending it is a separate press after sign-in.
+    if (signInToSend) return useUiStore.getState().setAgentSetupOpen("send");
     // Nothing can take the message. Enter says why under the box, where it used to do nothing.
     if (unavailable) {
       requestLog("send-refused", { reason: "unavailable", ...sendFields("typed", text.length) }, "warn");
@@ -844,6 +850,11 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const transcribing = speech.busy;
   const voiceBar = dictating || transcribing;
   const hasDraft = value.trim().length > 0;
+  const firstRequest = useUiStore(s => s.editorRequests === 0);
+  const payingByKey = firstRequest && effective && canSignIn(effective.agent) && !activeComputer.remote &&
+    !noteMode && !rewording && !question && availability.agents.some(a => a.id === effective.agent && a.auth === "api_key")
+    ? KEY_PROVIDER[effective.agent] : undefined;
+  const offerSignIn = signInToSend && hasDraft && !onlyTime && draft.trim() !== "/" && draft.trim() !== "@";
   // A reply can arrive while the editor is already writing or speaking. Clearing the draft shouldn't bring it back.
   useEffect(() => {
     if (promptSuggestion && !rewording && (value || voiceBar)) promptSuggestion.dismiss();
@@ -1112,11 +1123,19 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           }} onRecording={setRecording} onState={setMicState} onError={setError} transcribing={transcribing} onCancelTranscribe={speech.cancel} preferWav={!activeDevice} followHold disabled={unavailable || busy || speech.busy || speech.signingIn} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Talk to Scarlet"} />
           {busy && !transcribing && <Spinner className="size-3.5 shrink-0 self-center" />}
           {/* Keep the controls still while typing. Recording has its own actions. */}
-          {!voiceBar && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
+          {!voiceBar && offerSignIn && <button type="button" className="btn-primary shrink-0 px-2 text-[12px]" data-log-control="sign-in-to-send"
+            aria-haspopup="dialog" title="Sign in to send" disabled={pickingRange || busy || speech.busy}
+            onClick={() => void trackSave(submitText())}>Sign in to send</button>}
+          {!voiceBar && !offerSignIn && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
             disabled={pickingRange || !hasDraft || onlyTime || busy || speech.busy || (!rewording && !noteMode && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void trackSave(submitText())}>
             <Icon name={rewording || noteMode ? "check" : "arrow"} size={17} />
           </button>}
         </div>
+        {payingByKey && !voiceBar && <div className="request-limit-hint" role="status">
+          <span>{payingByKey} API key (pay per use)</span>
+          <button type="button" className="simple-link" aria-haspopup="dialog" title="Sign in with a subscription"
+            onClick={() => useUiStore.getState().setAgentSetupOpen("subscription")}>Use a subscription</button>
+        </div>}
         {requestLimit && <RequestLimitHint key={`${effective?.agent}:${requestLimit}`} limit={requestLimit}
           hidden={!!(modelNotice || question || noteMode || rewording || project.editingPaused || dictating || transcribing || errorText)} />}
       </div>

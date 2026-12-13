@@ -50,11 +50,21 @@ impl LoginStatus {
     /// The login process can exit cleanly without completing the browser exchange.
     /// Either a pasted code or an automatic callback can establish the subscription.
     fn verify(&mut self, agents: &[AgentAvailability]) {
-        if self.agent == "gemini" && self.state == "done" && !agents.iter().any(|a| {
-            a.id == self.agent && a.installed && a.logged_in == Some(true) && a.auth.as_deref() == Some(SUBSCRIPTION)
+        if self.state != "done" { return; }
+        let provider = match self.agent.as_str() {
+            "claude" => "Claude",
+            "codex" => "ChatGPT",
+            "gemini" => "Google",
+            _ => return,
+        };
+        // Older Claude and Codex versions can confirm sign-in without naming the plan.
+        // A key discovered again after the browser closes never proves that sign-in.
+        if !agents.iter().any(|a| {
+            a.id == self.agent && a.installed && a.logged_in == Some(true)
+                && (a.auth.as_deref() == Some(SUBSCRIPTION) || (a.auth.is_none() && self.agent != "gemini"))
         }) {
             self.state = "failed".into();
-            self.message = Some("Couldn’t confirm your Google sign-in. Please try again.".into());
+            self.message = Some(format!("Couldn’t confirm your {provider} sign-in. Please try again."));
         }
     }
 }
@@ -294,6 +304,27 @@ mod tests {
             let mut status = LoginStatus { state: state.into(), ..done.clone() };
             status.verify(std::slice::from_ref(&confirmed));
             assert_eq!(status.state, state);
+        }
+    }
+
+    #[test]
+    fn a_key_cannot_confirm_browser_sign_in_for_claude_or_chatgpt() {
+        for (id, provider) in [("claude", "Claude"), ("codex", "ChatGPT")] {
+            let done = LoginStatus { agent: id.into(), state: "done".into(), url: None, accepts_code: false, message: None };
+            let account = AgentAvailability {
+                id: id.into(), installed: true, logged_in: Some(true), auth: Some(super::super::detect::API_KEY.into()), ..Default::default()
+            };
+            for reports in [vec![], vec![account.clone()], vec![AgentAvailability { logged_in: Some(false), auth: None, ..account.clone() }]] {
+                let mut status = done.clone();
+                status.verify(&reports);
+                assert_eq!(status.state, "failed");
+                assert!(status.message.unwrap().contains(provider));
+            }
+            for auth in [Some(SUBSCRIPTION.into()), None] {
+                let mut status = done.clone();
+                status.verify(&[AgentAvailability { auth, ..account.clone() }]);
+                assert_eq!(status.state, "done");
+            }
         }
     }
 

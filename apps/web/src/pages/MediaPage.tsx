@@ -1,3 +1,4 @@
+import { requireVideoTools } from "../lib/videoTools";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SourceCacheStatus } from "@scarlet/shared";
@@ -507,7 +508,10 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
         </div>
       )}
       {drivePickerProject === current.id && <DrivePicker device={activeDevice} deviceName={remoteComputer?.name}
-        onChoose={files => connectors(activeDevice).importFiles(current.id, files)} onClose={() => setDrivePickerProject(undefined)} />}
+        onChoose={async files => {
+          if (!activeDevice && !await requireVideoTools()) return false;
+          await connectors(activeDevice).importFiles(current.id, files);
+        }} onClose={() => setDrivePickerProject(undefined)} />}
       {remotePickerOpen && remoteComputer && (
         <RemoteLibraryModal
           device={remoteComputer}

@@ -1,57 +1,47 @@
 import { useEffect, useRef } from "react";
 import { recordOnboarding } from "../../lib/onboarding";
-import { create } from "zustand";
-import { desktop, isDesktop, type FfmpegStatus } from "../../lib/desktop";
-import { errorMessage, IS_MOCK } from "../../lib/client";
-import { InlineError, Spinner } from "../ui/primitives";
-
-/**
- * One install for the whole app: the Projects banner, the card in Settings and the sample project button share it,
- * so an install started on one page is still "Installing…" on the other, and can't be started twice.
- */
-const useFfmpeg = create<{ status: FfmpegStatus | null; installing: boolean; error: string }>(() => ({ status: null, installing: false, error: "" }));
+import { isDesktop } from "../../lib/desktop";
+import { IS_MOCK } from "../../lib/client";
+import { useBeforeUnloadGuard } from "../../lib/uiHooks";
+import { checkVideoTools, finishVideoSetup, installVideoTools, useVideoTools } from "../../lib/videoTools";
+import { InlineError, Modal, Spinner } from "../ui/primitives";
 
 /** FFmpeg is missing on this desktop, as far as Scarlet has checked. False before the check and off the desktop. */
 export function useFfmpegMissing(): boolean {
-  const status = useFfmpeg(s => s.status);
+  const status = useVideoTools(s => s.status);
   return isDesktop() && !IS_MOCK && !!status && !status.installed;
 }
 
-let statusRevision = 0;
-
 function useFfmpegSetup(onboarding = false) {
   const active = isDesktop() && !IS_MOCK;
-  const { status, installing, error } = useFfmpeg();
+  const { status, installing, error } = useVideoTools();
+  useEffect(() => { if (active) void checkVideoTools(); }, [active]);
+  return { active, status, installing, error, install: () => installVideoTools(onboarding) };
+}
 
-  useEffect(() => {
-    if (!active || useFfmpeg.getState().installing) return;
-    const check = ++statusRevision;
-    void desktop.ffmpegStatus()
-      .then(status => {
-        if (check === statusRevision) useFfmpeg.setState({ status });
-      })
-      .catch(() => undefined);
-  }, [active]);
-
-  const install = async () => {
-    if (useFfmpeg.getState().installing) return;
-    // An earlier check must not replace the install result with a stale "missing".
-    statusRevision++;
-    useFfmpeg.setState({ installing: true, error: "" });
-    if (onboarding) recordOnboarding("video_tools_install_started");
-    try {
-      const next = await desktop.ffmpegInstall();
-      useFfmpeg.setState({ status: next });
-      if (onboarding) recordOnboarding(next.installed ? "video_tools_installed" : "video_tools_install_failed");
-    } catch (e) {
-      if (onboarding) recordOnboarding("video_tools_install_failed");
-      useFfmpeg.setState({ error: errorMessage(e) });
-    } finally {
-      useFfmpeg.setState({ installing: false });
-    }
-  };
-
-  return { active, status, installing, error, install };
+/** Keep the original picker or project form in place until the requested import can proceed. */
+export function VideoToolsForImport() {
+  const { waiting, status, checking, installing, error } = useVideoTools();
+  useBeforeUnloadGuard(!!waiting);
+  if (!waiting) return null;
+  const cancel = () => finishVideoSetup(false);
+  const manual = status && !status.canInstall;
+  const check = manual || !status;
+  return <Modal open title="Set up video tools" onClose={cancel} footer={<>
+    <button type="button" className="btn-ghost" onClick={cancel}>Cancel</button>
+    <button type="button" className="btn-primary" disabled={installing || checking}
+      onClick={() => void (check ? checkVideoTools() : installVideoTools(waiting.onboarding))}>
+      {installing || checking ? <><Spinner className="size-3" />{installing ? "Installing FFmpeg…" : "Checking…"}</>
+        : check ? "Check again" : "Install and continue"}
+    </button>
+  </>}>
+    <p className="text-[13px] text-muted">Scarlet needs FFmpeg to open and export video. {manual
+      ? "Install FFmpeg with your system’s package manager, then choose Check again."
+      : !status ? "Scarlet couldn’t check whether it’s installed. Please try again."
+      : "Scarlet will continue with your selection as soon as it’s installed."}</p>
+    {installing && <p className="mt-2 text-[12px] text-muted">If you cancel, FFmpeg will finish installing in the background.</p>}
+    <InlineError>{error}</InlineError>
+  </Modal>;
 }
 
 /**
@@ -90,7 +80,7 @@ export function FfmpegSetupBanner({ onboarding = false }: { onboarding?: boolean
 }
 
 /**
- * Shown in Settings > General on desktop so editors can check or install FFmpeg at any time.
+ * Shown in Settings > Media on desktop so editors can check or install FFmpeg at any time.
  */
 export function FfmpegSetupCard() {
   const { active, status, installing, error, install } = useFfmpegSetup();

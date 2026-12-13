@@ -47,6 +47,9 @@ it("makes the sample once: its clip transcribed, on the timeline, and one finish
   const length = Math.max(...clips.map(c => c.timelineIn + (c.kind === "media" ? c.sourceOut - c.sourceIn : 0)));
   expect(length).toBeGreaterThan(30);
   expect(length).toBeLessThan(33);
+  expect(tasks[0]!.summary).toContain(`from ${Math.round(media!.duration!)} to ${Math.floor(length)} seconds`);
+  expect(tasks[0]!.summary).toContain("Open a cut in Done to compare Before and After");
+  expect(tasks[0]!.summary).not.toMatch(/\bkeep\b/i);
   expect(ctx.repos.projects.threads(project.id).find(t => t.id === threadId)?.status).toBe("done");
 
   // Asked again it opens the same one, also once archived, and makes a new one after it went to the trash.

@@ -30,6 +30,7 @@ beforeEach(() => {
   vi.spyOn(api, "projects").mockResolvedValue({ projects: [] });
   vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
   vi.spyOn(api, "settings").mockResolvedValue({ settings: buildDb().settings } as never);
+  vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue({ installed: true, canInstall: true });
   vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
   vi.spyOn(desktop, "onAgentLogin").mockResolvedValue(() => {});
   vi.spyOn(desktop, "agentLoginStatus").mockResolvedValue(null);
@@ -246,15 +247,80 @@ it.each([false, true])("allows automatic Google sign-in without submitting a cod
   expect(container.querySelector(".first-signed-in")?.textContent).toContain("✓ Signed in with Google");
 });
 
-it("opens the library with a working Gemini key without claiming Google sign-in", async () => {
-  const gemini = agent("gemini", { loggedIn: true, auth: "api_key", models: ["model-a"] });
-  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([gemini]));
-  useHostsStore.setState({ hosts: [{ ...buildDb().hosts[0]!, online: true, agents: [gemini] }] });
+it.each([
+  ["claude", "Anthropic", "Claude"],
+  ["codex", "OpenAI", "ChatGPT"],
+  ["gemini", "Google", "Google"],
+])("identifies a working %s key and lets the editor switch to a subscription", async (id, provider, plan) => {
+  const keyed = agent(id, { loggedIn: true, auth: "api_key", models: ["model-a"] });
+  const host = { ...buildDb().hosts[0]!, online: true, agents: [keyed] };
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([keyed]));
+  const waiting: AgentLoginStatus = { agent: id, state: "waiting", acceptsCode: false };
+  const signIn = vi.spyOn(desktop, "agentLoginStart").mockResolvedValue(waiting);
+  const listeners = new Set<(s: AgentLoginStatus) => void>();
+  vi.mocked(desktop.onAgentLogin).mockImplementation(async on => {
+    listeners.add(on);
+    return () => { listeners.delete(on); };
+  });
+  const save = vi.spyOn(desktop, "saveEditorModel").mockResolvedValue(undefined);
+  useHostsStore.setState({ hosts: [host] });
   await show();
   expect(container.querySelector(".library-first-edit h2")?.textContent).toBe("Make your first edit");
-  expect(container.textContent).not.toContain("✓ Signed in with Google");
+  expect(container.textContent).toContain(provider + " API key (pay per use)");
+  expect(container.textContent).not.toContain("✓ Signed in with");
   await act(async () => button("Sign in")!.click());
+  expect(container.textContent).toContain(provider + " API key (pay per use)");
+  expect(button("Sign in with " + plan)).toBeDefined();
+  await act(async () => button("Back to projects")!.click());
+  expect(button("New project")).toBeDefined();
+  expect(signIn).not.toHaveBeenCalled();
+
+  await act(async () => button("Sign in")!.click());
+  await act(async () => button("Sign in with " + plan)!.click());
+  expect(signIn).toHaveBeenCalledExactlyOnceWith(id);
+  await act(async () => useHostsStore.setState({ hosts: [{ ...host, agents: [{ ...keyed }] }] }));
+  expect(container.textContent).toContain("Finish signing in in your browser");
+  await act(async () => {
+    for (const on of listeners) on({ ...waiting, state: "failed", message: "Please try again." });
+  });
+  expect(container.textContent).toContain("Please try again.");
+  expect(container.textContent).toContain(provider + " API key (pay per use)");
+  expect(save).not.toHaveBeenCalled();
+  await act(async () => button("Sign in with " + plan)!.click());
+  await act(async () => {
+    useHostsStore.setState({ hosts: [{ ...host, agents: [{ ...keyed, auth: "subscription" }] }] });
+    for (const on of listeners) on({ ...waiting, state: "done" });
+  });
+  expect(steps().at(-1)).toMatchObject({ step: "signed_in" });
+  expect(container.textContent).toContain("✓ Signed in with " + plan);
+  expect(container.textContent).not.toContain("pay per use");
+});
+
+it("lists plans and pay-per-use keys separately without hiding subscription sign-in", async () => {
+  const agents = [
+    agent("claude", { loggedIn: true, auth: "subscription" }),
+    agent("codex", { loggedIn: true, auth: "api_key", models: ["model-a"] }),
+    agent("gemini", { loggedIn: true, auth: "api_key", models: ["model-b"] }),
+  ];
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost(agents));
+  useHostsStore.setState({ hosts: [{ ...buildDb().hosts[0]!, online: true, agents }] });
+  await show();
+  expect(container.querySelector(".first-signed-in")?.textContent).toBe("✓ Signed in with Claude · Add another");
+  expect(container.textContent).toContain("OpenAI and Google API keys (pay per use)");
+  await act(async () => button("Add another")!.click());
+  expect(container.querySelectorAll(".first-sign-in-done")).toHaveLength(1);
+  expect(button("Sign in with ChatGPT")).toBeDefined();
   expect(button("Sign in with Google")).toBeDefined();
+  expect(container.textContent).toContain("OpenAI and Google API keys (pay per use)");
+});
+
+it("keeps sign-in available when an API key has no usable model", async () => {
+  const keyed = agent("gemini", { loggedIn: true, auth: "api_key", models: [] });
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([keyed]));
+  useHostsStore.setState({ hosts: [{ ...buildDb().hosts[0]!, online: true, agents: [keyed] }] });
+  await show();
+  expect(button("Sign in with Google")).toBeDefined();
+  expect(container.textContent).not.toContain("✓ Signed in with Google");
 });
 
 it.each([
@@ -274,7 +340,7 @@ it.each([
 
 it("opens on the library once a model is ready, and says who is signed in", async () => {
   vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent("claude", { loggedIn: true, auth: "subscription" })]));
-  useHostsStore.setState({ hosts: [{ id: "h", agents: [agent("claude", { loggedIn: true, auth: "subscription" })] } as unknown as AgentHost] });
+  useHostsStore.setState({ hosts: [{ id: "h", online: true, agents: [agent("claude", { loggedIn: true, auth: "subscription" })] } as unknown as AgentHost] });
   await show();
   expect(container.querySelector(".first-sign-in")).toBeNull();
   expect(container.querySelector(".library-first-edit h2")?.textContent).toBe("Make your first edit");
@@ -285,7 +351,7 @@ it("opens on the library once a model is ready, and says who is signed in", asyn
 it("adds another plan from the line that says who is signed in, and offers none once all three are", async () => {
   const claude = agent("claude", { loggedIn: true, auth: "subscription" });
   vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([claude, agent("codex"), agent("gemini", { installed: false })]));
-  useHostsStore.setState({ hosts: [{ id: "h", agents: [claude, agent("codex")] } as unknown as AgentHost] });
+  useHostsStore.setState({ hosts: [{ id: "h", online: true, agents: [claude, agent("codex")] } as unknown as AgentHost] });
   await show();
   await act(async () => button("Add another")!.click());
   const screen = container.querySelector(".first-sign-in")!;
@@ -297,7 +363,7 @@ it("adds another plan from the line that says who is signed in, and offers none 
   expect(localStorage.getItem("scarlet.signInLater")).toBeNull();
 
   const all = ["claude", "codex", "gemini"].map(id => agent(id, { loggedIn: true, auth: "subscription" }));
-  await act(async () => useHostsStore.setState({ hosts: [{ id: "h", agents: all } as unknown as AgentHost] }));
+  await act(async () => useHostsStore.setState({ hosts: [{ id: "h", online: true, agents: all } as unknown as AgentHost] }));
   expect(container.querySelector(".first-signed-in")?.textContent).toBe("✓ Signed in with Claude, ChatGPT and Google");
   expect(steps()).toEqual([]);
 });

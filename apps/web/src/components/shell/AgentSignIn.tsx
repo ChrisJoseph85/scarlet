@@ -19,6 +19,7 @@ import { useModelPreferences } from "../../stores/modelPicker";
 type SignInAgent = "claude" | "codex" | "gemini";
 
 export const SIGN_IN_ORDER: readonly SignInAgent[] = ["claude", "codex", "gemini"];
+export const KEY_PROVIDER = { claude: "Anthropic", codex: "OpenAI", gemini: "Google" };
 
 const SIGN_IN: Record<SignInAgent, { button: string; plan: string }> = {
   claude: { button: "Sign in with Claude", plan: "Claude Pro or Max" },

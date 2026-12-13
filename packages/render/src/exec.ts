@@ -126,7 +126,7 @@ function findBinary(name: string, first?: string): string | null {
     return candidate;
   }
   // With nothing newer, the old one runs, and its failure says what to do (`outdatedMediaToolMessage`).
-  if (tooOld) binaryCache.set(name, tooOld);
+  // Do not cache a rejected copy. A waiting import can resume as soon as Scarlet installs a working pair.
   return tooOld ?? null;
 }
 
@@ -174,7 +174,7 @@ export function outdatedMediaToolMessage(bin: string, stderr: string, platform: 
 /** How to install the FFmpeg Scarlet supports on this platform, as one sentence. */
 function installFfmpeg(platform: NodeJS.Platform = process.platform): string {
   return platform === "win32" || platform === "darwin"
-    ? "Click Install FFmpeg on the Projects screen or in Settings > General."
+    ? "Click Install FFmpeg on the Projects screen or in Settings > Media."
     : "Install the FFmpeg package from your system’s package manager.";
 }
 

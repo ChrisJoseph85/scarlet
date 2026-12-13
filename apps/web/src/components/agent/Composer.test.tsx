@@ -1630,6 +1630,129 @@ it("says it is still connecting, not to sign in, when Enter is pressed while Sca
   expect(said()).toBe(NO_AGENT_REASON);
 });
 
+function signedOutDesktop() {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const agents = db.hosts[0]!.agents.map(({ id }) => ({ id, installed: false, loggedIn: false }));
+  const host: HostStatus = { hostId: "local", agents, running: [], connected: true, name: null, error: null, mcpCommand: null, configured: true };
+  vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(host);
+  vi.spyOn(desktop, "onAgentLogin").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "agentLoginStatus").mockResolvedValue(null);
+  useHostsStore.setState({ hosts: [{ ...db.hosts[0]!, agents }], status: "ready", load: vi.fn() });
+  useProjectStore.setState({ load: vi.fn(), status: "ready" });
+}
+
+it("opens the same plan choices on click or Enter, keeping the draft and attachments until an explicit send", async () => {
+  signedOutDesktop();
+  const router = createMemoryRouter([{ path: "/p/:id", element: <ProjectLayout />, children: [
+    { index: true, element: <Composer /> },
+  ] }], { initialEntries: [`/p/${PRJ}`] });
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const field = container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+    const signIn = () => container.querySelector<HTMLButtonElement>('[data-log-control="sign-in-to-send"]');
+    const dialog = () => container.querySelector<HTMLDialogElement>("dialog[open]");
+    const { createTask } = useProjectStore.getState();
+    const source = project.media[0]!;
+    expect(signIn()).toBeNull();
+    await act(() => useAttachmentsStore.getState().addMedia(PRJ, source.id));
+    await type("Trim the opening");
+    expect(signIn()?.textContent).toBe("Sign in to send");
+    expect(signIn()?.getAttribute("aria-haspopup")).toBe("dialog");
+    await act(async () => signIn()!.click());
+    expect(dialog()?.querySelector("h2")?.textContent).toBe("Sign in to send");
+    expect(dialog()?.getAttribute("aria-labelledby")).toBe(dialog()?.querySelector("h2")?.id);
+    expect(dialog()?.contains(document.activeElement)).toBe(true);
+    expect([...dialog()!.querySelectorAll(".first-sign-in-choice button")].map(b => b.textContent))
+      .toEqual(["Sign in with Claude", "Sign in with ChatGPT", "Sign in with Google"]);
+    expect(createTask).not.toHaveBeenCalled();
+    await act(async () => dialog()!.querySelector<HTMLButtonElement>("[data-close]")!.click());
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("Trim the opening");
+    await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(dialog()?.querySelector("h2")?.textContent).toBe("Sign in to send");
+    // Finding a key while installing is not a completed browser sign-in.
+    const connected = (auth: "api_key" | "subscription") => act(async () => useHostsStore.setState({
+      hosts: [{ ...db.hosts[0]!, agents: [{ ...db.hosts[0]!.agents[0]!, auth }] }],
+    }));
+    await connected("api_key");
+    expect(dialog()).not.toBeNull();
+    await connected("subscription");
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("Trim the opening");
+    expect(createTask).not.toHaveBeenCalled();
+    expect(signIn()).toBeNull();
+    await submit();
+    expect(createTask).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({
+      instruction: "Trim the opening", context: expect.objectContaining({ mediaIds: [source.id] }),
+    }));
+  } finally {
+    router.dispose();
+  }
+});
+
+it.each(["connecting", "offline", "pinned", "linked", "note"] as const)("keeps %s drafts out of local sign-in", async state => {
+  signedOutDesktop();
+  if (state === "connecting") useHostsStore.setState({ status: "loading" });
+  if (state === "offline") useHostsStore.setState({ hosts: [{ ...db.hosts[0]!, online: false }] });
+  if (state === "pinned") useProjectStore.setState({ current: { ...current, project: { ...project, chatModel: { agent: "ollama", model: "offline" } } } });
+  if (state === "linked") vi.spyOn(client, "activeDevice", "get").mockReturnValue("other-computer");
+  const source = project.media[0]!;
+  await show(state === "note" ? { notes: { mediaId: source.id, name: source.name, onEditInstead: () => {} } } : {});
+  await type("Check this");
+  expect(container.querySelector('[data-log-control="sign-in-to-send"]')).toBeNull();
+  expect(container.querySelector<HTMLButtonElement>(".composer-send")?.disabled).toBe(state !== "note");
+});
+
+it("identifies the selected key before the first request and keeps subscription sign-in separate from sending", async () => {
+  signedOutDesktop();
+  const host = db.hosts[0]!;
+  const key = { ...host.agents.find(a => a.id === "codex")!, auth: "api_key" as const };
+  useHostsStore.setState({ hosts: [{ ...host, agents: [key] }] });
+  useUiStore.setState({ editorRequests: 0 });
+  await show();
+  await type("Cut the pause");
+  expect(container.textContent).toContain("OpenAI API key (pay per use)");
+  const signIn = container.querySelector<HTMLButtonElement>('[title="Sign in with a subscription"]')!;
+  await act(async () => signIn.click());
+  expect(useUiStore.getState()).toMatchObject({ agentSetupOpen: "subscription", agentDraft: "Cut the pause" });
+  expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
+  await act(async () => useHostsStore.setState({ hosts: [{ ...host, agents: [{ ...key, auth: "subscription" }] }] }));
+  expect(container.textContent).not.toContain("pay per use");
+  await act(async () => {
+    useUiStore.setState({ editorRequests: 1 });
+    useHostsStore.setState({ hosts: [{ ...host, agents: [key] }] });
+  });
+  expect(container.textContent).not.toContain("pay per use");
+});
+
+it("holds the draft on its pinned account when another provider signs in", async () => {
+  signedOutDesktop();
+  const host = db.hosts[0]!;
+  const chatModel = { agent: "codex", model: host.agents.find(a => a.id === "codex")!.model! } as const;
+  useProjectStore.setState({ current: { ...current, project: { ...project, chatModel } } });
+  await show();
+  await type("Trim the opening");
+  const enter = () => act(async () => {
+    container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await enter();
+  await act(async () => useHostsStore.setState({ hosts: [{ ...host, agents: host.agents.filter(a => a.id === "claude") }] }));
+  await enter();
+  expect(currentRunChoice()).toBeNull();
+  expect(useUiStore.getState()).toMatchObject({ agentDraft: "Trim the opening", agentSetupOpen: false });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Choose another model");
+  await act(async () => useHostsStore.setState({ hosts: [host] }));
+  expect(currentRunChoice()).toMatchObject(chatModel);
+  expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
+  await enter();
+  expect(useProjectStore.getState().createTask).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({
+    ...chatModel, instruction: "Trim the opening",
+  }));
+});
+
 it("says why Enter did nothing when no agent or model can take the message", async () => {
   useHostsStore.setState({ hosts: [], status: "ready" });
   await show();

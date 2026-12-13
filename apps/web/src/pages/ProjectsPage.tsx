@@ -1,3 +1,4 @@
+import { requireVideoTools } from "../lib/videoTools";
 import { useDeviceList, useFileSends, useProjectMoves } from "../lib/linkedDevices";
 import { peerStatus } from "../lib/deviceScope";
 import { libraryKey, projectComputers, trashLibraryProjects, type LibraryProject } from "./projects/deviceProjects";
@@ -29,7 +30,8 @@ import { FfmpegSetupBanner, useFfmpegMissing } from "../components/shell/FfmpegS
 import { EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { ProjectCard } from "./projects/ProjectCard";
 import { NewProjectModal } from "./projects/NewProjectModal";
-import { FirstSignIn, providerList, signedInForOnboarding, SIGN_IN_ORDER } from "./projects/FirstSignIn";
+import { useShallow } from "zustand/react/shallow";
+import { FirstSignIn, onboardingAccounts } from "./projects/FirstSignIn";
 import { useHostsStore } from "../stores/hosts";
 import { useUiStore } from "../stores/ui";
 
@@ -312,28 +314,23 @@ export function ProjectsPage() {
   const hasTrash = tab === "trash" || trash.items.length > 0;
   // Nothing can be edited without a model, so while none is ready the first screen is signing in to one.
   const hostsStatus = useHostsStore(s => s.status);
-  // The plans signed in, as one string so the store's answer only changes when they do.
-  const signedInIds = useHostsStore(s => [...new Set(s.hosts.flatMap(h => h.agents).filter(signedInForOnboarding).map(a => a.id))].join(","));
-  const signedIn = signedInIds ? signedInIds.split(",") : [];
-  // A working Gemini key can already edit, but doesn't sign the editor in with Google.
-  const hasGeminiKey = useHostsStore(s => s.hosts.some(h => h.online && h.agents.some(a =>
-    a.id === "gemini" && a.installed && a.loggedIn && a.auth === "api_key" && a.models?.length)));
+  const { plans, keys, canAddPlan, hasModel } = useHostsStore(useShallow(s => onboardingAccounts(s.hosts)));
   const signInLater = useUiStore(s => s.signInLater);
   const setSignInLater = useUiStore(s => s.setSignInLater);
   // Opened from the empty library before any plan is signed in ("first"), or to add another plan once one is ("add").
   const [signInAsked, setSignInAsked] = useState<"first" | "add" | null>(null);
   const canSignInHere = isDesktop() && !IS_MOCK;
-  const needsSignIn = canSignInHere && !signedIn.length;
+  const needsSignIn = canSignInHere && !plans;
   const hostsKnown = hostsStatus === "ready" || hostsStatus === "error";
   const adding = canSignInHere && signInAsked === "add";
-  const signIn = hostsKnown && (adding || (needsSignIn && (signInAsked === "first" || (empty && !signInLater && !hasGeminiKey))));
+  const signIn = hostsKnown && (adding || (needsSignIn && (signInAsked === "first" || (empty && !signInLater && !hasModel))));
   const firstSignIn = signIn && empty && !adding;
   const wasShown = useRef(false);
   useEffect(() => {
     if (firstSignIn && !wasShown.current) recordOnboarding("shown");
     wasShown.current = firstSignIn;
   }, [firstSignIn]);
-  const canAddPlan = canSignInHere && signedIn.length > 0 && SIGN_IN_ORDER.some(id => !signedIn.includes(id));
+  const switchingFromKey = firstSignIn && hasModel && !!keys;
   const askSignIn = (mode: "first" | "add") => {
     setCreateDialog(null);
     setSignInLater(false);
@@ -355,6 +352,8 @@ export function ProjectsPage() {
     setCreatingSample(true);
     setSampleError("");
     try {
+      // The button can be pressed before the first desktop check has answered.
+      if (!await requireVideoTools(true)) return;
       const project = await createSampleProject();
       navigate(`/p/${project.id}`);
       // Opened instead of signing in: back at the library, the sample is there and signing in can wait.
@@ -425,16 +424,17 @@ export function ProjectsPage() {
             <FfmpegSetupBanner onboarding={empty && !adding} />
             <InlineError>{dropError}</InlineError>
             {signIn ? (
-              <FirstSignIn adding={adding} progress={firstSignIn ? step => {
+              <FirstSignIn adding={adding} switchingFromKey={switchingFromKey} progress={firstSignIn ? step => {
                 // A key discovered during installation must not dismiss an active browser sign-in.
                 if (step === "sign_in_started") setSignInAsked("first");
                 recordOnboarding(step);
               } : undefined} later={() => {
+                if (switchingFromKey) return setSignInAsked(null);
                 if (firstSignIn) recordOnboarding(firstLook ? "sample" : "look_around");
                 if (firstLook) void openSampleProject(true);
                 else lookAround();
               }} laterBusy={creatingSample}
-                laterLabel={adding ? "Done" : firstLook ? "Try a sample project" : empty ? "Look around first" : "Back to projects"} />
+                laterLabel={adding ? "Done" : switchingFromKey ? "Back to projects" : firstLook ? "Try a sample project" : empty ? "Look around first" : "Back to projects"} />
             ) : tab === "trash" ? (
               <TrashView
                 items={trash.items}
@@ -462,9 +462,11 @@ export function ProjectsPage() {
               <section className="library-first-edit" aria-labelledby="first-edit-title">
                 <h2 id="first-edit-title">Make your first edit</h2>
                 <p>Drop your footage here, or start a new project.</p>
-                {signedIn.some(id => SIGN_IN_ORDER.includes(id)) ? <p className="first-signed-in">✓ Signed in with {providerList(signedIn)}
-                  {canAddPlan && <> · <button type="button" className="first-edit-link" onClick={() => askSignIn("add")}>Add another</button></>}</p>
-                  : needsSignIn && <p className="first-signed-in"><button type="button" className="first-edit-link" onClick={() => askSignIn("first")}>Sign in</button> to edit with Claude, ChatGPT or Google</p>}
+                {plans && <p className="first-signed-in">✓ Signed in with {plans}
+                  {canSignInHere && canAddPlan && <> · <button type="button" className="first-edit-link" onClick={() => askSignIn("add")}>Add another</button></>}</p>}
+                {keys && <p className="first-signed-in">{keys}
+                  {needsSignIn && <> · <button type="button" className="first-edit-link" onClick={() => askSignIn("first")}>Sign in</button> to use a subscription</>}</p>}
+                {needsSignIn && !keys && !hasModel && <p className="first-signed-in"><button type="button" className="first-edit-link" onClick={() => askSignIn("first")}>Sign in</button> to edit with Claude, ChatGPT or Google</p>}
                 <div className="first-edit-actions">{newProject}{!ffmpegMissing && sampleProject}</div>
                 {sampleError && <InlineError>{sampleError}</InlineError>}
               </section>

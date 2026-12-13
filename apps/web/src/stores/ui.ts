@@ -210,6 +210,8 @@ export interface ExportNotice {
   format: "mp4" | "otio" | "srt" | "vtt" | "folder";
 }
 
+type AgentSetup = boolean | "models" | "send" | "subscription";
+
 interface UiState {
   exportNotice: ExportNotice | null;
   showExportNotice(notice: ExportNotice): void;
@@ -248,8 +250,8 @@ interface UiState {
   shortcutsOpen: boolean;
   setShortcutsOpen(v: boolean): void;
   settingsReturnTo: string | null;
-  agentSetupOpen: boolean | "models";
-  setAgentSetupOpen(v: boolean | "models"): void;
+  agentSetupOpen: AgentSetup;
+  setAgentSetupOpen(v: AgentSetup): void;
 
   agent: AgentPick;
   agentSelected: boolean;

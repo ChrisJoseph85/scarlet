@@ -99,7 +99,8 @@ function agentAvailability(
     : available.length ? "Show a model in Settings to start an edit"
     : agents.length ? "Couldn’t read the model list. Refresh models to try again."
     : hasConfiguredHost ? "The model is offline" : NO_AGENT_REASON;
-  return { pick, missing, agents, choices, selected, effective, none: !effective, unavailableReason, hasCatalog: available.length > 0, hasConfiguredHost };
+  const needsSignIn = !missing && !agents.length && !hasConfiguredHost;
+  return { pick, missing, agents, choices, selected, effective, none: !effective, unavailableReason, hasCatalog: available.length > 0, hasConfiguredHost, needsSignIn };
 }
 
 /** A grid, so that why a sign-in failed, which AgentSignIn draws after its button, is a row under the name and the button. */

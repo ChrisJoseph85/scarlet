@@ -23,6 +23,7 @@ import { readPromptSuggestions, useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
 import { resumeAllImports } from "../media/importQueue";
 import { scheduleStorageScan } from "../../lib/storage";
+import { VideoToolsForImport } from "./FfmpegSetup";
 import { MediaImportAccess } from "./MediaImportAccess";
 import { ExportStarNotice } from "./ExportStarNotice";
 import { ShortcutsModal } from "./ShortcutsModal";
@@ -288,6 +289,7 @@ export function AppShell() {
         <MediaImportAccess><Page /></MediaImportAccess>
       </div>
       <Suspense fallback={null}><ExportInterruptions /></Suspense>
+      <VideoToolsForImport />
       <ExportStarNotice />
       <ShortcutsModal />
     </div>

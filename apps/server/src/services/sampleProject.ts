@@ -18,7 +18,7 @@ import { getWaveform } from "./waveforms.js";
 
 /**
  * The sample a new editor can open before signing in: a short public-domain clip that comes with Scarlet, already
- * transcribed, with one finished request whose cuts can be played, compared and kept or rejected. Nothing in it runs a
+ * transcribed, with one finished request whose cuts can be played, compared and rejected. Nothing in it runs a
  * model. `sample.json` beside the video holds what the engine would have read from it, so no FFmpeg is needed either.
  */
 const SampleFile = z.object({
