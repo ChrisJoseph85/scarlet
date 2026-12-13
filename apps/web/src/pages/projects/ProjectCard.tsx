@@ -1,7 +1,7 @@
 import { deviceCall } from "../../lib/linkedDevices";
 import { projectAddress } from "../../lib/deviceScope";
 import { seedRemoteProjectHint } from "../../lib/remoteSnapshot";
-import { addDeviceFiles, libraryKey, trashLibraryProject, type LibraryProject } from "./deviceProjects";
+import { addDeviceFiles, libraryKey, trashLibraryProjects, type LibraryProject } from "./deviceProjects";
 import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { NavLink } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
@@ -131,7 +131,7 @@ function ProjectActivityLine({ p }: { p: ProjectSummary }) {
 interface DeviceActions {
   homes?: DeviceIdentity[]; here?: DeviceIdentity; refresh?:()=>void; onMove?:()=>void;
 }
-function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions & { project: LibraryProject }) {
+function ProjectActions({ project, homes, here, refresh, onMove, onTrash }: DeviceActions & { project: LibraryProject; onTrash: () => void }) {
   const update = useProjectStore(s => s.updateProject);
   const [dialog, setDialog] = useState<"rename" | null>(null);
   const [name, setName] = useState(project.name);
@@ -152,23 +152,6 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
       if (project.device) { await clientForDevice(project.device.id).updateProject(project.id,patch); refresh?.(); }
       else await update(patch, project.id);
       setDialog(null);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // No question first: the note that follows offers Undo, and the Trash keeps it for 30 days.
-  async function moveToTrash() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await trashLibraryProject(project);
-      if (project.device) refresh?.();
-      announceTrashed([{ id: project.id, name: project.name, ...(project.device && { device: project.device }) }]);
-      trashChanged();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -213,7 +196,7 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
             </div>
           </>}
           <div role="separator" className="project-menu-sep" />
-          <MenuItem className="project-menu-item" danger disabled={busy} onClick={() => { close(); void moveToTrash(); }}>
+          <MenuItem className="project-menu-item" danger disabled={busy} onClick={() => { close(); onTrash(); }}>
             <Icon name="trash" />Move to Trash
           </MenuItem>
         </>}
@@ -236,7 +219,8 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
   </>;
 }
 
-export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p.updatedAt), notice, selected, selecting, onSelect, homes, here, refresh, move, onMove, sends }: DeviceActions & {
+export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p.updatedAt), notice, selected, selecting, onSelect, homes, here, refresh, move, onMove, sends, trashing }: DeviceActions & {
+  trashing?: boolean;
   sends?: FileSend[];
   move?: ProjectMove & {source:string};
   p: LibraryProject; lastEdited?: string; notice: string; selected: boolean; selecting: boolean; onSelect: (id: string, range: boolean) => void;
@@ -247,6 +231,17 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
   const projectPoster = usePoster(p.id, unavailable ? 0 : p.mediaCount, unavailable ? null : p.poster, p.device?.id);
   const sendPosters = useMemo(() => sendPosterUrls(sends, 480), [sends]);
   const [drop,setDrop]=useState("");
+  const [trashError, setTrashError] = useState("");
+  async function moveToTrash() {
+    setTrashError("");
+    const { trashed, errors } = await trashLibraryProjects([p]);
+    if (errors.length) setTrashError(errors[0]!);
+    if (p.device || errors.length) refresh?.();
+    if (trashed.length) {
+      announceTrashed(trashed);
+      trashChanged();
+    }
+  }
   async function addRemote(sources:string[]) {
     if (!p.device || unavailable) return;
     try { setDrop("Adding files…"); await addDeviceFiles(p.device.id,p.id,sources); setDrop(""); refresh?.(); }
@@ -258,7 +253,7 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
   const hasProjectPoster = !!projectPoster && !failedPosters.has(projectPoster);
   const poster = hasProjectPoster ? projectPoster : sendPosters.find(url => !failedPosters.has(url));
   const showsPoster = !!poster;
-  const { frame, ...flip } = useHoverFrames(p.id, p.poster, hasProjectPoster, p.device?.id);
+  const { frame, ...flip } = useHoverFrames(p.id, p.poster, hasProjectPoster && !trashing, p.device?.id);
   const [sendPosterPortrait, setSendPosterPortrait] = useState(false);
   useEffect(() => { setSendPosterPortrait(false); }, [poster]);
   const portrait = p.settings.height > p.settings.width || (!hasProjectPoster && sendPosterPortrait);
@@ -309,7 +304,8 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
     {/* The count and the words of the project's workspace: open calls, flagged edits, to-dos, questions and suggestions that wait on the editor.
         While Scarlet is reconnecting to that computer, this says Reconnecting…; once confirmed offline, it says Reconnect instead. */}
     <div className="project-review" id={`project-review-${p.id}`}>
-      {p.reconnecting ? <span className="device-reconnecting" role="status"><i aria-hidden />Reconnecting…</span>
+      {trashing ? <span className="project-trashing" role="status"><span className="project-activity-mark" data-state="working" aria-hidden />Moving to Trash…</span>
+        : p.reconnecting ? <span className="device-reconnecting" role="status"><i aria-hidden />Reconnecting…</span>
         : p.offline && p.device ? <ReconnectButton device={p.device.id} name={p.device.name} onReconnected={refresh} />
         : p.pendingChanges > 0
         ? <span className="review-badge"><i aria-hidden />{p.pendingChanges} to review</span>
@@ -329,21 +325,24 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
     `project-review-${p.id}`,
   ].filter(Boolean).join(" ");
   return (
-    <Dropzone onPaths={p.device ? paths=>void addRemote(paths) : startPaths} label={`Add files to ${p.name}`} notice={notice} className={`project-card${p.offline ? " device-offline" : p.reconnecting ? " device-reconnecting-card" : ""}${selected ? " is-selected" : ""}`}>
-      <div className="project-entry" {...flip}>
+    <Dropzone onPaths={trashing ? () => {} : p.device ? paths => void addRemote(paths) : startPaths}
+      label={trashing ? "Moving to Trash…" : `Add files to ${p.name}`} notice={notice}
+      className={`project-card${p.offline ? " device-offline" : p.reconnecting ? " device-reconnecting-card" : ""}${selected ? " is-selected" : ""}`}>
+      <div className="project-entry" data-trashing={trashing || undefined} {...flip}>
         <label className="project-selector" title={`Select ${p.name} · Shift-click to select a range`}>
-          <input ref={checkbox} id={checkboxId} type="checkbox" aria-label={`Select ${p.name}`} checked={selected}
+          <input ref={checkbox} id={checkboxId} type="checkbox" aria-label={`Select ${p.name}`} checked={selected} disabled={trashing}
             onChange={e => onSelect(libraryKey(p), (e.nativeEvent as MouseEvent).shiftKey)} />
         </label>
-        {unavailable ? <div className="project-link" aria-disabled="true">{contents}</div> : selecting
+        {unavailable || trashing ? <div className="project-link" aria-disabled="true">{contents}</div> : selecting
           ? <label className="project-link" htmlFor={checkboxId} onClickCapture={onRowClick}>{contents}</label>
           : <NavLink to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`} data-log-label="Open project"
               aria-describedby={describedBy} onClick={onRowClick}>{contents}</NavLink>}
         {!!sends?.length && <div className="project-sends">
           {sends.map(send => <SendProgress key={`${send.source ?? ""}/${send.id}`} send={send} />)}
         </div>}
-        {!selecting && !unavailable && !moving && <ProjectActions project={p} homes={homes} here={here} refresh={refresh} onMove={onMove} />}
+        {!selecting && !unavailable && !moving && !trashing && <ProjectActions project={p} homes={homes} here={here} refresh={refresh} onMove={onMove} onTrash={() => void moveToTrash()} />}
       </div>
+      <InlineError>{trashError}</InlineError>
       {drop && <small role="status" className="block px-3 pb-2 text-[12px] text-muted [overflow-wrap:anywhere]">{drop}</small>}
       {moving && move && (() => {
         const destName = homes?.find(d => d.id === move.destination)?.name ?? "device";

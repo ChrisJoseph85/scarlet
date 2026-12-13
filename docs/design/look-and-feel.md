@@ -17,3 +17,5 @@ The editor chose a few quiet touches, and they stay. There is no ambient glow ou
 If the opening screen stays on the same step for a minute, the [report prompt](report-a-problem.md) appears beneath the status line. The existing startup recovery screen keeps its own reporting button.
 
 On the Projects page, the Trash button shows the count beside the icon, up to 99+. When empty, it shows just the dimmed icon. The button keeps the same width so the other controls stay put.
+
+When a project moves to Trash, its row or card dims and shows a ring and “Moving to Trash…” in place of the review count. It can’t be opened or selected again while the move is in progress. Once it moves, it disappears and the usual Undo is available.

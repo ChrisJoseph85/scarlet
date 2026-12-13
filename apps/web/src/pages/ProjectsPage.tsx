@@ -1,6 +1,7 @@
 import { useDeviceList, useFileSends, useProjectMoves } from "../lib/linkedDevices";
 import { peerStatus } from "../lib/deviceScope";
-import { libraryKey, projectComputers, trashLibraryProject, type LibraryProject } from "./projects/deviceProjects";
+import { libraryKey, projectComputers, trashLibraryProjects, type LibraryProject } from "./projects/deviceProjects";
+import { setTrashMove, useLibraryTrash } from "../stores/libraryTrash";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { computerChoice } from "../components/ui/ComputerIcon";
 import { PageCovered } from "../lib/pageVisibility";
@@ -23,7 +24,7 @@ import { Dropzone } from "../components/media/UploadDropzone";
 import { useImportTranscription } from "../components/media/TranscriptionAction";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { TrashView, trashChanged, useTrash } from "../components/shell/TrashView";
-import { announceTrashed, TrashUndoNote, type TrashedNow } from "../components/shell/TrashUndo";
+import { announceTrashed, TrashUndoNote } from "../components/shell/TrashUndo";
 import { FfmpegSetupBanner, useFfmpegMissing } from "../components/shell/FfmpegSetup";
 import { EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { ProjectCard } from "./projects/ProjectCard";
@@ -51,6 +52,10 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   const [batchSize, setBatchSize] = useState(0);
   const busy = batchSize > 0;
   const [error, setError] = useState("");
+  const trashMoves = useLibraryTrash(s => s.moves);
+  // Keep the current batch checked. A new selection skips any move started from a project's menu.
+  const selectable = useMemo(() => !busy && trashMoves.size
+    ? projects.filter(p => !trashMoves.has(libraryKey(p))) : projects, [projects, trashMoves, busy]);
   const targets = useMemo(() => projects.filter(p => selected.has(libraryKey(p))), [projects, selected]);
   const count = targets.length;
 
@@ -61,8 +66,8 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
 
   // Shift selection follows the order on screen. Keep the handler stable when a
   // library refresh moves one project so the other cards can skip that redraw.
-  const visibleProjects = useRef(projects);
-  useLayoutEffect(() => { visibleProjects.current = projects; }, [projects]);
+  const visibleProjects = useRef(selectable);
+  useLayoutEffect(() => { visibleProjects.current = selectable; }, [selectable]);
   const select = useCallback((id: string, range: boolean) => {
     if (busy) return;
     const projects = visibleProjects.current;
@@ -95,7 +100,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   function selectVisible(all: boolean) {
     anchor.current = null;
     setError("");
-    setSelected(new Set(all ? projects.map(libraryKey) : []));
+    setSelected(new Set(all ? selectable.map(libraryKey) : []));
   }
 
   const covered = useContext(PageCovered);
@@ -115,43 +120,43 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [projects, busy, count, covered]);
+  }, [selectable, busy, count, covered]);
 
   async function apply(action: "archive" | "trash") {
     if (busy || !count) return;
     setBatchSize(count);
     setError("");
-    const failed = new Set<string>();
-    const errors: string[] = [];
-    const trashed: TrashedNow[] = [];
-    for (const project of targets) {
-      try {
-        if (action === "trash") {
-          await trashLibraryProject(project);
-          trashed.push({ id: project.id, name: project.name, ...(project.device && { device: project.device }) });
-        } else if (project.device) {
-          await clientForDevice(project.device.id).updateProject(project.id, { archived: !archived });
-        } else await update({ archived: !archived }, project.id);
-      } catch (e) {
-        failed.add(libraryKey(project));
-        errors.push(`${project.name}: ${errorMessage(e)}`);
-      }
-    }
-    setSelected(failed);
-    setError(errors.join(" · "));
-    setBatchSize(0);
-    refresh();
     if (action === "trash") {
+      const { trashed, failed, errors } = await trashLibraryProjects(targets);
+      setSelected(failed);
+      setError(errors.join(" · "));
       announceTrashed(trashed);
       trashChanged();
+    } else {
+      const failed = new Set<string>();
+      const errors: string[] = [];
+      for (const project of targets) {
+        try {
+          if (project.device) {
+            await clientForDevice(project.device.id).updateProject(project.id, { archived: !archived });
+          } else await update({ archived: !archived }, project.id);
+        } catch (e) {
+          failed.add(libraryKey(project));
+          errors.push(`${project.name}: ${errorMessage(e)}`);
+        }
+      }
+      setSelected(failed);
+      setError(errors.join(" · "));
     }
+    setBatchSize(0);
+    refresh();
   }
 
   // The box that selects every project shown. The list has it in its heading row, in line with each row's own box. The
   // grid has no heading row, so there it sits beside the layout switch. No row is kept for it.
   const selectAll = (className: string) => <label className={className} title="Select all visible projects">
-    <input type="checkbox" aria-label="Select all visible projects" disabled={busy} checked={count === projects.length}
-      ref={box => { if (box) box.indeterminate = count > 0 && count < projects.length; }} onChange={e => selectVisible(e.target.checked)} />
+    <input type="checkbox" aria-label="Select all visible projects" disabled={busy || !selectable.length} checked={count > 0 && count === selectable.length}
+      ref={box => { if (box) box.indeterminate = count > 0 && count < selectable.length; }} onChange={e => selectVisible(e.target.checked)} />
   </label>;
   // How many are selected and what can be done with them, there only while something is. It sits on the row that
   // holds that box, over the row's words: the list's headings, or the page's title in the grid. It takes no room of
@@ -186,7 +191,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
           return <ProjectCard key={key} p={p} here={here} homes={homes} refresh={refresh}
             move={moves.find(m => m.projectId === p.id && m.source === (p.device?.id ?? here?.id))}
             onMove={reloadMoves} sends={sendsByProject.get(key)}
-            notice={notice} selected={selected.has(key)} selecting={count > 0 || busy}
+            notice={notice} selected={selected.has(key)} selecting={count > 0 || busy} trashing={trashMoves.get(key) === "moving"}
             onSelect={select} lastEdited={relTime(p.updatedAt)} />;
         })}
       </div>
@@ -211,7 +216,7 @@ export function ProjectsPage() {
   const { peerDevices, homes, here, connecting } = useMemo(() => projectComputers(devices), [devices]);
   const hasMultipleDevices = peerDevices.length > 0;
   const activeFilter = hasMultipleDevices && (filter === "local" || peerDevices.some(d => d.id === filter)) ? filter : "all";
-  const list = useMemo<LibraryProject[]>(()=>{
+  const catalog = useMemo<LibraryProject[]>(()=>{
     if (!hasMultipleDevices || !peers.length) return localList;
     const statusOf = (d: (typeof peers)[number]) => {
       const peer = peerDevices.find(p => p.id === d.id);
@@ -225,6 +230,15 @@ export function ProjectsPage() {
       return d.projects.map(p=>({...p,device,offline:status==="offline",reconnecting:status==="reconnecting"}));
     })].sort((a,b)=>(b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
   },[localList,peers,hasMultipleDevices,peerDevices,devices?.device.id,devices?.state,devices?.error]);
+  const trashMoves = useLibraryTrash(s => s.moves);
+  const list = useMemo(() => trashMoves.size ? catalog.filter(p => trashMoves.get(libraryKey(p)) !== "moved") : catalog, [catalog, trashMoves]);
+  useEffect(() => {
+    if (!trashMoves.size) return;
+    const listed = new Set(catalog.map(libraryKey));
+    for (const [key, state] of trashMoves) {
+      if (state === "moved" && !listed.has(key)) setTrashMove(key);
+    }
+  }, [catalog, trashMoves]);
   const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);
   // Every computer that answers has its own Trash, holding the projects that lived on it.
   const trashComputers = useMemo<DeviceIdentity[]>(() => hasMultipleDevices
