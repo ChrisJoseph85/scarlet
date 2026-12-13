@@ -58,6 +58,72 @@ it("shows the precise repeated words that came out and updates the join when a t
   expect(line("After")?.textContent).toBe("…bug, which was which was just a couple…");
 });
 
+// Fixed-width type for these tests, with four extra units for the scissors and padding.
+function comparisonWidth(available: number) {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => available);
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function(this: HTMLElement) {
+    return (this.textContent ?? "").length + 4;
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    measureText: (text: string) => ({ width: text.length }),
+  } as unknown as CanvasRenderingContext2D);
+  const observers = new Set<() => void>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private fit: () => void) {}
+    observe() { observers.add(this.fit); }
+    disconnect() { observers.delete(this.fit); }
+  });
+  return (width: number) => {
+    available = width;
+    act(() => observers.forEach(fit => fit()));
+  };
+}
+
+it("fits the join beside the decisions and restores the whole excerpt when the player widens", async () => {
+  const segment = spoken("to stop bullying. Pulling someone down will never take you to great heights. Teamwork makes the dream work at school.", 10, 1);
+  vi.spyOn(api, "transcript").mockResolvedValue({ id: "tr_mic", mediaId: "mic", segments: [segment] } as Transcript);
+
+  const compact = "…to stop bullying. Pulling someone … great heights. Teamwork makes…";
+  const resize = comparisonWidth(compact.length + 5);
+  await compare(13, 23);
+  const full = "…to stop bullying. Pulling someone down will never take you to great heights. Teamwork makes the dream work at…";
+  expect(line("Before")?.title).toBe(full);
+  expect(line("Before")?.textContent).toBe(compact);
+  expect(line("After")?.textContent).toBe("…to stop bullying. Teamwork makes the dream work at…");
+
+  resize(36);
+  expect(line("Before")?.textContent).toBe("…bullying. 10 s Teamwork…");
+  expect(line("After")?.textContent).toContain("bullying. Teamwork");
+  expect(line("Before")?.title).toBe(full);
+  resize(200);
+  expect(line("Before")?.textContent).toBe(full);
+  expect(line("After")?.textContent).toBe("…to stop bullying. Teamwork makes the dream work at…");
+});
+
+it.each([
+  ["counterrevolutionaries", "uncharacteristically"],
+  ["والاستراتيجياتالمختلفة", "والمبادراتالمتنوعة"],
+])("keeps both sides of an oversized join in reading order for %s", async (left, right) => {
+  const segment = spoken(`${left} um ${right}`, 10, 1);
+  vi.spyOn(api, "transcript").mockResolvedValue({ id: "tr_mic", mediaId: "mic", segments: [segment] } as Transcript);
+  const resize = comparisonWidth(26);
+  await compare(11, 12);
+  for (const label of ["Before", "After"]) {
+    const row = line(label)!;
+    expect(row.dir).toBe("auto");
+    expect(row.hasAttribute("data-clip-join")).toBe(true);
+    expect(row.querySelector(".join-lead")?.textContent).toBe(`…${left}`);
+    expect(row.lastElementChild?.textContent).toBe(`${right}…`);
+  }
+  expect(line("Before")?.querySelector("del")?.textContent).toBe("1 s");
+  expect(line("Before")?.title).toBe(`…${left} um ${right}…`);
+  resize(200);
+  expect(line("Before")?.hasAttribute("data-clip-join")).toBe(false);
+  expect(line("After")?.hasAttribute("data-clip-join")).toBe(false);
+  expect(line("Before")?.textContent).toBe(`…${left} um ${right}…`);
+  expect(line("After")?.textContent).toBe(`…${left} ${right}…`);
+});
+
 it("skips other cuts only in After and selects the nearest surviving context on either side", async () => {
   const segment = spoken("one two three four five six remove seven eight nine ten eleven twelve thirteen.", 10, 1);
   vi.spyOn(api, "transcript").mockResolvedValue({ id: "tr_mic", mediaId: "mic", segments: [segment] } as Transcript);

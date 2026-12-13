@@ -1,3 +1,4 @@
+import { SyncStatus } from "../components/ui/SyncStatus";
 import { SettingsSearch } from "./SettingsSearch";
 import { NarrationConnection } from "../components/connectors/NarrationConnection";
 import { DriveConnection } from "../components/connectors/DriveConnection";
@@ -542,6 +543,7 @@ export function SettingsPage() {
   const returnTo = useUiStore(s => liveProject ?? s.settingsReturnTo);
   const { hash, key, state } = useLocation();
   const page = useRef<HTMLDivElement>(null);
+  const [sectionActions, setSectionActions] = useState<HTMLDivElement | null>(null);
   const target: string | undefined = state?.settingsTarget;
   const navigate = useNavigate();
   const skills = useMatch("/settings/skills");
@@ -664,13 +666,20 @@ export function SettingsPage() {
         {/* The window moves by its top edge here too, however far the page under it has scrolled. */}
         <div className="window-drag-strip" data-tauri-drag-region="deep" aria-hidden />
         <div className="settings-scroll">
-          <div ref={page} className="page-wrap settings-page space-y-5">
+          <div ref={page} className="page-wrap settings-page space-y-5" data-section={tab}>
             <header className="page-heading" data-tauri-drag-region="deep">
-              <h2 className="settings-section-title">{current.label}</h2>
+              <div className="section-title-with-sync flex-wrap">
+                <h2 className="settings-section-title">{current.label}</h2>
+                {tab === "tools" && <SyncStatus query={{ devices, kinds: ["skill"], subject: "Custom and edited skills" }} />}
+                {tab === "style-guides" && <SyncStatus query={{ devices, kinds: ["style"] }} />}
+              </div>
+              {(tab === "tools" || tab === "style-guides" || tab === "learn") && (
+                <div ref={setSectionActions} className="ml-auto flex flex-wrap items-center gap-2 empty:hidden" />
+              )}
               <WindowActions inSettings updates={tab === "updates" ? null : <UpdateShortcut updates={updates} />} />
             </header>
             {tab === "general" && (
-              <>
+              <div className="general-settings">
                 <InterfaceZoomSettings />
                 <SettingsCards height={630}>
                   <SettingsRevision.Provider value={revision}>
@@ -682,7 +691,7 @@ export function SettingsPage() {
                 </SettingsCards>
                 <ReviewBarSettings />
                 <ImportExportSettings onChanged={() => setRevision(n => n + 1)} />
-              </>
+              </div>
             )}
             {tab === "connections" && <LinkedDevicesSettings />}
             {tab === "models" && (
@@ -710,11 +719,11 @@ export function SettingsPage() {
             )}
             {tab === "tools" && (
               <>
-                <Outlet />
+                <Outlet context={sectionActions} />
                 <EditingToolsSettings />
               </>
             )}
-            {(tab === "style-guides" || tab === "learn") && <Outlet />}
+            {(tab === "style-guides" || tab === "learn") && <Outlet context={sectionActions} />}
             {tab === "shortcuts" && <ShortcutsSettings revealAction={target?.startsWith("[data-shortcut-id=") ? key : undefined} />}
             {tab === "usage" && (
               <div className="usage-page">

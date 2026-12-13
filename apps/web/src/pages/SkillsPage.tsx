@@ -1,14 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { SettingsSectionActions } from "./SettingsSectionActions";
 import { errorMessage } from "../lib/client";
 import { splitFrontmatter } from "../lib/frontmatter";
 import type { Skill } from "@scarlet/shared";
 import { relTime } from "../lib/format";
-import { useDeviceList } from "../lib/linkedDevices";
 import { useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
-import { Chip, EmptyState, ErrorState, Icon, Loading, SectionTitle, Toggle, InlineError } from "../components/ui/primitives";
-import { SyncStatus } from "../components/ui/SyncStatus";
+import { Chip, EmptyState, ErrorState, Icon, Loading, Toggle, InlineError } from "../components/ui/primitives";
 
 const categories = ["Getting started", "Story and pacing", "Sound", "Picture and graphics", "Delivery", "Examples"];
 
@@ -19,7 +18,6 @@ export function SkillsPage() {
   const load = useSkillsStore((s) => s.load);
   const update = useSkillsStore((s) => s.update);
   const learnEnabled = useUiStore((s) => !!s.alphaFeatures.learnFromVideos);
-  const { view: devices } = useDeviceList();
   const [updateError, setUpdateError] = useState("");
   const [q, setQ] = useState("");
 
@@ -51,28 +49,21 @@ export function SkillsPage() {
 
   return (
     <section aria-label="Skills">
-      <SectionTitle right={
-        <div className="flex items-center gap-2">
-          {learnEnabled && (
-            <Link className="btn-ghost" to="/settings/learn/new">
-              <Icon name="film" size={12} /> Learn from videos
-            </Link>
-          )}
-          <Link className="btn-primary" to="/settings/skills/new">
-            <Icon name="plus" size={12} /> New skill
+      <SettingsSectionActions>
+        {learnEnabled && (
+          <Link className="btn-ghost" to="/settings/learn/new">
+            <Icon name="film" size={12} /> Learn from videos
           </Link>
-        </div>
-      }>
-        <span className="section-title-with-sync">
-          Skills
-          <SyncStatus query={{ devices, kinds: ["skill"], subject: "Custom and edited skills" }} />
-        </span>
-      </SectionTitle>
+        )}
+        <Link className="btn-primary" to="/settings/skills/new">
+          <Icon name="plus" size={12} /> New skill
+        </Link>
+      </SettingsSectionActions>
       <div className="skill-search relative">
         <span className="absolute left-2 top-1/2 -translate-y-1/2 text-dim">
           <Icon name="search" size={12} />
         </span>
-        <input className="field pl-7 w-48 py-1" placeholder="Search skills…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search skills" />
+        <input className="field pl-7" placeholder="Search skills…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search skills" />
       </div>
 
       <InlineError>{updateError}</InlineError>
@@ -94,11 +85,11 @@ export function SkillsPage() {
                 />
                 <Link to={`/settings/skills/${s.id}`} className="flex-1 min-w-0">
                   <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5">
-                    <span className={`font-mono text-[12.5px] ${s.enabled ? "text-fg" : "text-muted"}`}>{s.name}</span>
-                    <span className="text-dim text-[11px]">v{s.version}</span>
+                    <span className={`skill-row-name wrap-anywhere ${s.enabled ? "text-fg" : "text-muted"}`}>{s.name}</span>
+                    <span className="text-dim text-detail">v{s.version}</span>
                     {s.source?.startsWith("change:") && <Chip tone="neutral">from an applied edit</Chip>}
                   </div>
-                  <div className="text-muted text-[12px] truncate">{s.description || "No description"}</div>
+                  <div className="text-muted text-description leading-[1.45] line-clamp-2 wrap-anywhere">{s.description || "No description"}</div>
                 </Link>
                 <button
                   type="button"

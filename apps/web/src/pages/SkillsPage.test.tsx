@@ -33,7 +33,7 @@ afterEach(async () => {
 });
 
 const show = () => act(async () => root.render(<MemoryRouter><SkillsPage /></MemoryRouter>));
-const sections = () => [...container.querySelectorAll("section section")].map(s => [s.getAttribute("aria-label"), [...s.querySelectorAll(".skill-row a .font-mono")].map(n => n.textContent)]);
+const sections = () => [...container.querySelectorAll("section section")].map(s => [s.getAttribute("aria-label"), [...s.querySelectorAll(".skill-row a .skill-row-name")].map(n => n.textContent)]);
 
 it("loads the skills once, says so while it does, and offers Retry when they can't be read", async () => {
   const load = vi.fn();

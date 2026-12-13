@@ -37,8 +37,8 @@ export function SampleProjectStart({ notice, local, firstProject }: { notice: st
   return <>
     <div className="sample-project-start shrink-0 border-b border-[var(--color-seam)] px-4 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[12px] text-muted">Sample project</span>
-        <button type="button" className="btn-primary" disabled={picking} onClick={() => void pick()}
+        <span className="text-description text-muted">Sample project</span>
+        <button type="button" className="btn-ghost bg-raised border-transparent hover:bg-line" disabled={picking} onClick={() => void pick()}
           title="Choose files for a new project. This sample stays in your library.">
           {picking ? <Spinner className="size-3" /> : <Icon name="plus" size={14} />}
           Edit my own footage

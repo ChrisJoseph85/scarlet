@@ -55,6 +55,7 @@ it("renders the style guides gallery with default badge, preview image, and empt
       isDefault: false,
       preview: undefined,
     }),
+    sampleGuide({ id: "sg_preset", name: "tech-callouts", isDefault: false, preview: undefined }),
   ];
   vi.spyOn(api, "styleGuides").mockResolvedValue({ styleGuides: guides });
 
@@ -62,22 +63,31 @@ it("renders the style guides gallery with default badge, preview image, and empt
   document.body.append(el);
   const root = createRoot(el);
   const router = createMemoryRouter([
-    { path: "/settings/styles", element: <StyleGuidesPage /> },
+    { path: "/settings", element: <SettingsPage />, children: [{ path: "styles", element: <StyleGuidesPage /> }] },
     { path: "/settings/styles/:styleGuideId", element: <p>Editor</p> },
   ], { initialEntries: ["/settings/styles"] });
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
+    const titles = [...el.querySelectorAll("h2, h3")].filter(heading => heading.textContent === "Styles");
+    expect(titles).toHaveLength(1);
+    expect(titles[0]?.closest("header")?.querySelector('a[href="/settings/styles/new"]')).toBeTruthy();
+    expect(el.querySelector(".page-heading")?.textContent).toContain("Import file");
+    expect(el.textContent).not.toContain(".yaml");
     expect(el.textContent).toContain("@channel-brand");
     expect(el.textContent).toContain("Default");
     expect(el.textContent).toContain("Warm cream captions with terracotta accents.");
     expect(el.querySelector('img[alt="Preview of @channel-brand"]')).not.toBeNull();
     expect(el.textContent).toContain("@clean-white");
-    expect(el.textContent).toContain("No preview yet");
+    expect([...el.querySelectorAll(".style-guide-entry .style-guide-slug")].map(node => node.textContent))
+      .toEqual(["@channel-brand", "@tech-callouts", "@clean-white"]);
+    expect(el.querySelector(".style-guide-entry .style-specimen")).toBeTruthy();
+    expect(el.querySelectorAll(".style-guide-entry.is-draft")).toHaveLength(1);
+    expect(el.querySelector(".style-guide-entry.is-draft")?.textContent).toContain("No preview yet");
+    expect(el.querySelector(".style-guide-entry.is-draft a")?.getAttribute("href")).toBe("/settings/styles/sg_minimal");
 
     // Empty state skips the redundant empty card and leaves a single New style action above Built-in styles.
-    useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
-    await act(async () => {});
+    await act(async () => useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null }));
     expect(el.textContent).not.toContain("No styles yet");
     expect(el.querySelectorAll('a[href="/settings/styles/new"]')).toHaveLength(1);
     expect(el.querySelector('a[href="/settings/learn/new"]')).toBeNull();

@@ -8,7 +8,10 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import baseCss from "../../index.css?inline";
 import studioCss from "../../studio.css?inline";
+import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
+import { useProjectStore } from "../../stores/project";
+import { ProjectsPage } from "../ProjectsPage";
 import { ProjectCard } from "./ProjectCard";
 import type { LibraryProject } from "./deviceProjects";
 
@@ -28,6 +31,65 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+function measureProjects(markup: string, measure: string) {
+  const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <style>${baseCss}\n${studioCss}
+      body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-family: var(--font-sans); font-size: 13px; }
+    </style>${markup}`;
+
+  return execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+    input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
+  });
+}
+
+it.runIf(process.platform === "darwin")("wraps grid actions below the title and tools only when they no longer fit", async () => {
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const projects = [false, true].map(archived => ({ ...db.summaries[PRJ]!, id: String(archived), archived, poster: null }));
+  vi.spyOn(api, "projects").mockResolvedValue({ projects });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  useProjectStore.setState({ list: projects, listStatus: "ready", current: null });
+  localStorage.setItem("scarlet.projectView", "grid");
+  try {
+    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    await act(async () => el.querySelector<HTMLInputElement>(".library-select-all input")!.click());
+    const header = el.querySelector(".library-heading")!;
+    // WebKit can reuse the previous layout for synchronous resizes of an offscreen view.
+    // Lay out both widths together: a minimum-width window with 5% padding per side at 100% and 140%.
+    const markup = [1, 1.4].map(zoom =>
+      `<section style="width: ${1100 * .9 / zoom}px; padding-block: 8px">${header.outerHTML}</section>`,
+    ).join("");
+    const output = measureProjects(markup, `[...document.querySelectorAll(".library-heading")].map(header => {
+      const bounds = selector => header.querySelector(selector).getBoundingClientRect();
+      const row = header.getBoundingClientRect();
+      const bar = bounds(".library-selection-bar");
+      const tools = bounds(".library-tools");
+      const title = bounds("h1");
+      const controls = header.querySelectorAll(".library-select-all input, .library-selection-bar button");
+      const reachable = controls.length === 4 && [...controls].every(el => {
+        const b = el.getBoundingClientRect();
+        return b.left >= row.left && b.right <= row.right
+          && el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+      });
+      return {
+        width: row.width,
+        reachable,
+        inline: bar.right <= tools.left && bar.top < tools.bottom && bar.bottom > tools.top,
+        below: bar.top >= tools.bottom && bar.top >= title.bottom && title.right <= tools.left,
+      };
+    })`);
+    const [wide, zoomed] = JSON.parse(output);
+    expect(wide.width).toBeCloseTo(990, 1);
+    expect(zoomed.width).toBeCloseTo(990 / 1.4, 1);
+    expect(wide).toMatchObject({ reachable: true, inline: true, below: false });
+    expect(zoomed).toMatchObject({ reachable: true, inline: false, below: true });
+  } finally {
+    localStorage.removeItem("scarlet.projectView");
+    await act(async () => useProjectStore.setState(previous, true));
+  }
+}, 120_000);
 
 it("aligns Format, Size, and Last edited columns in list view, avoids transfer overlap, and stacks cleanly in grid view", async () => {
   const db = buildDb();
@@ -105,11 +167,6 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
 
   if (process.platform !== "darwin") return;
 
-  const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-    <style>${baseCss}\n${studioCss}
-      body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-family: var(--font-sans); font-size: 13px; }
-    </style>${el.innerHTML}`;
-
   const measure = `(() => {
     const r = el => {
       if (!el) return null;
@@ -120,6 +177,8 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
       text: s.textContent, ...r(s),
     }));
     const listRows = [...document.querySelectorAll("#list-fixture .project-card")].map(card => ({
+      still: r(card.querySelector(".project-still")),
+      link: r(card.querySelector(".project-link")),
       caption: r(card.querySelector(".project-caption")),
       review: r(card.querySelector(".project-review")),
       format: r(card.querySelector(".project-format")),
@@ -129,6 +188,7 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
       sends: r(card.querySelector(".project-sends")),
     }));
     const gridCards = [...document.querySelectorAll("#grid-fixture .project-card")].map(card => ({
+      still: r(card.querySelector(".project-still")),
       caption: r(card.querySelector(".project-caption")),
       format: r(card.querySelector(".project-format")),
       size: r(card.querySelector(".project-size")),
@@ -139,15 +199,13 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
     return { cols, listRows, gridCards };
   })()`;
 
-  const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
-    input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
-  });
+  const output = measureProjects(el.innerHTML, measure);
 
   type Box = { left: number; right: number; top: number; bottom: number; width: number; height: number };
   const m = JSON.parse(output) as {
     cols: Array<{ text: string } & Box>;
-    listRows: Array<{ caption: Box; review: Box; format: Box; size: Box; date: Box; actions: Box; sends: Box | null }>;
-    gridCards: Array<{ caption: Box; format: Box; size: Box; cache: Box | null; review: Box; date: Box }>;
+    listRows: Array<{ still: Box; link: Box; caption: Box; review: Box; format: Box; size: Box; date: Box; actions: Box; sends: Box | null }>;
+    gridCards: Array<{ still: Box; caption: Box; format: Box; size: Box; cache: Box | null; review: Box; date: Box }>;
   };
 
   const formatCol = m.cols.find(c => c.text === "Format")!;
@@ -155,6 +213,9 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
   const dateCol = m.cols.find(c => c.text === "Last edited")!;
 
   for (const row of m.listRows.slice(0, 2)) {
+    expect(row.still.width).toBe(128);
+    expect(row.still.height).toBe(72);
+    expect(row.link.height).toBe(90);
     expect(Math.abs(row.format.left - formatCol.left), "format cell aligns with Format header").toBeLessThanOrEqual(0.5);
     expect(Math.abs(row.size.left - sizeCol.left), "size cell aligns with Size header").toBeLessThanOrEqual(0.5);
     expect(Math.abs(row.date.left - dateCol.left), "date cell aligns with Last edited header").toBeLessThanOrEqual(0.5);
@@ -176,6 +237,7 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
 
   // Grid view puts Format + Size cleanly on row 3 above Review + Date on row 4, hiding the cache sub-line.
   for (const card of m.gridCards) {
+    expect(card.still.height).toBeCloseTo(card.still.width * 9 / 16, 0);
     expect(card.format.top).toBeGreaterThanOrEqual(card.caption.bottom - 6);
     expect(card.format.right).toBeLessThan(card.size.left);
     expect(card.review.top).toBeGreaterThan(card.format.bottom);

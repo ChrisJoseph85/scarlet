@@ -2,6 +2,8 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
+Small text uses the system face with a little more contrast (2026-12-12). Use 12px for clip durations, search counts and other compact details, 13px for explanatory text, 14px for transcripts and gallery names, and 15px for chat and notes. Code, paths and keyboard keys keep their own treatment. The editor, player and transcript controls line up on a 48px row that can grow to fit a second line.
+
 Picture first (2026-12-11) keeps the video square-cornered on black. Leave up to 24px on each side, with a plain scrubber just beneath it. The picture, scrubber, playback controls and open review share the same left and right edges. If the window is too short for the full width, keep the entire frame visible and center the review under it, leaving room for the actions. Play, comparison and sound share a row without separate backgrounds. When the picture is narrower than 620px, the comparison moves into the review area. The detailed timeline keeps its filmstrip and waveform.
 
 Interface zoom (2026-12-11) resizes all of Scarlet from 70% to 140% in steps of 10 percentage points. Hold Command on Mac or Ctrl on Windows and Linux and press + to zoom in, − to zoom out or 0 to return to 100%. The shortcuts work in text fields and dialogs too. Plain +, − and 0 still control the timeline. The size also appears in [Settings → General](settings.md). When the player gets narrow, the project name shortens and the mix picker shrinks to its icon. If the drawing tools need more room, they sit on their own line above the name.
@@ -19,3 +21,5 @@ If the opening screen stays on the same step for a minute, the [report prompt](r
 On the Projects page, the Trash button shows the count beside the icon, up to 99+. When empty, it shows just the dimmed icon. The button keeps the same width so the other controls stay put.
 
 When a project moves to Trash, its row or card dims and shows a ring and “Moving to Trash…” in place of the review count. It can’t be opened or selected again while the move is in progress. Once it moves, it disappears and the usual Undo is available.
+
+Projects shows each full frame on black in both List and Grid (2026-12-12). List uses 128 × 72 thumbnails, 9px of space above and below, 15px titles and a quieter film icon for an empty project. A row can grow to show active transfers. Grid keeps larger pictures. The selection count and actions share the heading when they fit. When space runs out they move together below the title and controls, leaving Select all and the view switch available.

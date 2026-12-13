@@ -26,4 +26,4 @@ The three-column option (`apps/web/src/pages/SimpleWorkspace.tsx` and `pages/sim
 
 Shift is the default for clicking or dragging on the timeline to add a time or range. The editor can change it in [Shortcuts](settings.md).
 
-Scarlet remembers the project, open tabs and their order, grid layout, open conversation or review, transcript, and the place in each version when the editor quits or updates. Each version remembers whether the editor opened Done. Working still opens when work starts. The library stays open if the editor went back there. Restored video starts paused.
+Scarlet remembers the project, open tabs and their order, grid layout, open conversation or review, transcript, and the place in each version when the editor quits or updates. Each version remembers whether the editor opened or folded Done. Done starts folded except for the bundled sample before its first real request. Working still opens when work starts. The library stays open if the editor went back there. Restored video starts paused.

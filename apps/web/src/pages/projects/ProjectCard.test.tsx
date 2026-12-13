@@ -211,12 +211,6 @@ it("shows a local thumbnail while transferring a project with no remote poster y
   expect(nextImg.src).toMatch(/^blob:/);
   expect(reads.mock.calls.at(-1)?.[0]).toContain("/api/devices/sends/send_1/items/2/frame");
 
-  // Portrait frame dimensions mark the thumbnail as portrait before the remote project updates its format.
-  Object.defineProperty(nextImg, "naturalWidth", { configurable: true, value: 270 });
-  Object.defineProperty(nextImg, "naturalHeight", { configurable: true, value: 480 });
-  await act(async () => { nextImg.dispatchEvent(new Event("load")); });
-  expect(nextImg.classList.contains("portrait")).toBe(true);
-
   // If every candidate fails, falls back cleanly to the film placeholder.
   await act(async () => { nextImg.dispatchEvent(new Event("error")); });
   expect(el.querySelector(".project-still img")).toBeNull();

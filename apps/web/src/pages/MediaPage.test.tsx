@@ -994,6 +994,7 @@ it("spans a lone raw clip full width and places Preparing N files beside Pause i
   const only = fixtureVideo({ id: "solo", name: "solo.mp4" });
   await showMedia({ media: [only], caches: [{ mediaId: "solo", state: "caching", progress: 0.35 }] }, async container => {
     expect(container.querySelector(".media-grid")?.classList.contains("is-single")).toBe(true);
+    expect(container.querySelector(".media-grid img.media-thumb")?.classList.contains("object-contain")).toBe(true);
     const head = container.querySelector(".media-section-head")!;
     expect(head.textContent).toContain("Raw files1");
     expect(head.textContent).toContain("Preparing 1 file");

@@ -9,7 +9,7 @@
   border-right: 1px solid var(--color-seam);
   background: var(--color-panel);
 }
-.simple-header { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 54px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--color-seam); }
+.simple-header { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 48px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--color-seam); }
 .simple-header h1 { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .simple-tools { display: flex; align-self: stretch; align-items: center; gap: 2px; margin-left: auto; min-width: 0; }
 .simple-tools > div { min-width: 0; }
@@ -86,7 +86,7 @@
 .simple-transcript { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .transcript-words { --transcript-gutter: 42px; padding: 8px 10px 24px; }
 .transcript-words[data-hours] { --transcript-gutter: 54px; }
-.transcript-source-label { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 14px 8px 6px; font-size: 11px; font-weight: 500;
+.transcript-source-label { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 14px 8px 6px; font-size: var(--text-detail); font-weight: 500;
   color: var(--color-dim); letter-spacing: .01em; }
 .transcript-source-label > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .transcript-source-label:first-child { margin-top: 4px; }
@@ -97,7 +97,7 @@
 .transcript-words .reading-turn + .reading-turn[data-speaker-change] { margin-top: 8px; }
 .transcript-gap-break { display: flex; align-items: center; gap: 8px; margin: 10px 8px 6px;
   padding-left: calc(var(--transcript-gutter) + 12px); user-select: none; }
-.transcript-gap-break::before { content: attr(data-gap-label); font: 10.5px/1 var(--font-time); font-variant-numeric: tabular-nums;
+.transcript-gap-break::before { content: attr(data-gap-label); font: var(--text-detail)/1 var(--font-time); font-variant-numeric: tabular-nums;
   color: var(--color-dim); white-space: nowrap; }
 .transcript-gap-break::after { content: ""; flex: 1; height: 1px;
   background: linear-gradient(90deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .02)); }
@@ -105,16 +105,16 @@
 .transcript-words .reading-turn:has([data-current]) { background: rgba(255, 255, 255, .06); }
 .transcript-words .reading-turn-head { display: flex; justify-content: flex-end; align-items: baseline; gap: 0; margin-bottom: 0; min-width: 0; }
 .transcript-words .reading-turn-body { min-width: 0; }
-.transcript-words .reading-speaker { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 2px; font-size: 11.5px; font-weight: 600;
+.transcript-words .reading-speaker { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 2px; font-size: var(--text-detail); font-weight: 600;
   letter-spacing: -.005em; color: var(--color-fg); }
 .transcript-words .reading-speaker[data-known="false"] { color: var(--color-dim); font-weight: 450; }
 .transcript-words .reading-speaker i { display: inline-block; flex: none; }
-.transcript-words .reading-time { margin-left: 0; padding: 1px 4px; border-radius: 4px; font-family: var(--font-time); font-size: 11px;
-  line-height: 1.5; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--color-dim); transition: color .12s ease, background-color .12s ease; }
+.transcript-words .reading-time { margin-left: 0; padding: 1px 4px; border-radius: 4px; font-family: var(--font-time); font-size: var(--text-detail);
+  font-weight: 450; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--color-dim); transition: color .12s ease, background-color .12s ease; }
 .transcript-words .reading-turn:hover .reading-time { color: var(--color-muted); }
 .transcript-words .reading-turn:has([data-current]) .reading-time { color: var(--color-fg); }
 .transcript-words .reading-time:hover, .transcript-words .reading-time:focus-visible { background: rgba(255, 255, 255, .09); color: var(--color-fg); }
-.transcript-words .reading-passage { font-size: 13px; line-height: 1.62; }
+.transcript-words .reading-passage { font-size: 14px; line-height: 1.6; }
 .transcript-words .reading-passage + .reading-passage { margin-top: 6px; }
 .transcript-words .reading-pause { display: inline-flex; align-items: center; vertical-align: 1px; padding: 0 4px; margin: 0 2px;
   border: 1px solid rgba(255, 255, 255, .07); border-radius: 4px; background: rgba(255, 255, 255, .03);
@@ -123,11 +123,11 @@
 /* A chosen run of words, and what to do with it, pinned cleanly under the search bar. */
 .transcript-chosen { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; padding: 7px 14px;
   border-bottom: 1px solid rgba(255, 255, 255, .08); background: rgba(255, 255, 255, .035); font-size: 12px; color: var(--color-muted); }
-.transcript-chosen > span { flex: none; margin-right: auto; font: 11.5px var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--color-fg); }
+.transcript-chosen > span { flex: none; margin-right: auto; font: var(--text-detail) var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--color-fg); }
 .transcript-ask-btn { flex: none; padding: 3px 9px; border: 1px solid rgba(255, 255, 255, .16); border-radius: 6px; background: rgba(255, 255, 255, .08);
   color: var(--color-fg); font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color .12s ease, border-color .12s ease; }
 .transcript-ask-btn:hover { background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .26); }
-.transcript-clear-btn { flex: none; padding: 3px 6px; border: 0; border-radius: 5px; background: none; color: var(--color-dim); font-size: 11.5px; white-space: nowrap; cursor: pointer; }
+.transcript-clear-btn { flex: none; padding: 3px 6px; border: 0; border-radius: 5px; background: none; color: var(--color-dim); font-size: var(--text-detail); white-space: nowrap; cursor: pointer; }
 .transcript-clear-btn:hover { color: var(--color-fg); background: rgba(255, 255, 255, .06); }
 /* Loading, error, or empty transcript state. */
 .transcript-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; padding: 16px 18px; font-size: 12.5px; color: var(--color-muted); overflow-wrap: anywhere; }
@@ -140,8 +140,8 @@
 
 /* The simple view's highlight and change dots, drawn over the classic timeline. */
 .simple-timeline-band { position: absolute; z-index: 1; top: var(--ruler-height); bottom: 0; min-width: 2px; pointer-events: none; border-radius: 3px;
-  background: repeating-linear-gradient(135deg, rgba(255, 160, 156, .30) 0 5px, rgba(255, 160, 156, .12) 5px 10px);
-  border: 1px solid rgba(255, 160, 156, .7); overflow: hidden; }
+  background: repeating-linear-gradient(135deg, rgba(255, 147, 143, .16) 0 3px, rgba(255, 147, 143, .055) 3px 10px);
+  border: 1px solid rgba(255, 160, 156, .8); overflow: hidden; }
 /* While the playing side steps over the passage, a click inside it plays it in Before from that point. It sits over the
    strip that picks the nearest marker, so its top edge takes the click too while other edits' markers are drawn. */
 .simple-timeline-band.is-live { z-index: 3; pointer-events: auto; cursor: pointer; }
@@ -228,7 +228,7 @@
 .simple-timeline-gap.is-clickable:hover,
 .simple-timeline-gap.is-clickable.is-hot { z-index: 4; border-color: color-mix(in srgb, var(--color-fg) 95%, transparent); background: color-mix(in srgb, var(--color-fg) 12%, transparent); }
 .simple-timeline-gap.is-skipped { pointer-events: auto; cursor: pointer; border: 1px solid var(--color-line);
-  background: repeating-linear-gradient(135deg, rgba(255, 255, 255, .07) 0 5px, transparent 5px 10px);
+  background: repeating-linear-gradient(135deg, rgba(255, 255, 255, .04) 0 3px, transparent 3px 10px);
   -webkit-backdrop-filter: grayscale(1) brightness(.42); backdrop-filter: grayscale(1) brightness(.42); }
 .simple-timeline-gap.is-skipped:hover,
 .simple-timeline-gap.is-skipped.is-hot { z-index: 4; border-color: var(--color-dim); -webkit-backdrop-filter: grayscale(1) brightness(.55); backdrop-filter: grayscale(1) brightness(.55); }
@@ -1160,10 +1160,10 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .transcript-search-field:focus-within { border-color: rgba(255, 255, 255, .24); background: rgba(255, 255, 255, .055); color: var(--color-muted); }
 .transcript-search-field > svg { flex: none; }
 .transcript-search input { flex: 1; min-width: 0; padding: 5px 0; border: 0; outline: none; background: none; color: var(--color-fg);
-  font: 12.5px var(--font-sans); }
+  font: var(--text-description) var(--font-sans); }
 .transcript-search input::placeholder { color: var(--color-dim); }
 .transcript-search input::-webkit-search-cancel-button { display: none; }
-.transcript-search-count { flex: none; font-size: 11px; color: var(--color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.transcript-search-count { flex: none; font-size: var(--text-detail); color: var(--color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .transcript-search-count[data-empty] { color: var(--color-dim); }
 .transcript-search-nav { display: inline-flex; align-items: center; gap: 1px; padding-left: 4px;
   border-left: 1px solid rgba(255, 255, 255, .08); }
@@ -1182,7 +1182,8 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .transcript-words .reading-passage [data-w][data-cut] { color: var(--color-dim); opacity: .72; }
 .transcript-words .reading-passage [data-near] { color: var(--color-fg); }
 .transcript-words .reading-passage [data-w].bg-hi-dim { background: rgba(184, 154, 218, .22); color: var(--color-fg); }
-.transcript-words .reading-passage [data-match] { background: rgba(237, 194, 133, .16); color: var(--color-fg); text-decoration: none; }
-.transcript-words .reading-passage [data-match="current"] { background: rgba(237, 194, 133, .34); color: var(--color-fg);
-  box-shadow: 0 0 0 1px rgba(237, 194, 133, .55); }
-.transcript-words .reading-passage [data-current] { background: var(--color-fg) !important; color: var(--color-bg) !important; font-weight: 500; }
+/* Keep glyph widths stable during playback. Only the selected result gets a fill. */
+.transcript-words .reading-passage [data-match=""] { text-decoration: underline 1px #c9a571; text-underline-offset: 3px; }
+.transcript-words .reading-passage [data-match=""][data-cut] { text-decoration-line: underline line-through; }
+.transcript-words .reading-passage [data-match="current"] { background: rgba(237, 194, 133, .34); color: var(--color-fg); }
+.transcript-words .reading-passage [data-current] { background: var(--color-fg) !important; color: var(--color-bg) !important; }

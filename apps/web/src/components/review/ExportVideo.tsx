@@ -462,7 +462,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
               </ActivityProgress>
               {counting && <SlowProgressReport progress={`${busy.version}:${busy.progress}`} />}
               {reused && (
-                <p className="mt-1.5 flex flex-wrap gap-x-3.5 text-[11px] text-muted tnum" data-testid="export-reused">
+                <p className="mt-1.5 flex flex-wrap gap-x-3.5 text-detail text-muted tnum" data-testid="export-reused">
                   <span><span className="activity-progress-swatch" />Reused from an earlier export · {clock(reused.seconds)}</span>
                   <span><span className="activity-progress-swatch is-new" />Exporting now</span>
                 </p>
@@ -522,7 +522,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
                       <div className="export-row-label mb-2">Quality</div>
                       <Segmented id="export-quality" label="Quality" disabled={!!busy} value={quality} onChange={setQuality}
                         options={qualityOptions(outWidth, outHeight, fps, outDuration)} />
-                      <p className="mt-1.5 text-[12px] text-dim">{level.hint}</p>
+                      <p className="mt-1.5 text-description text-muted">{level.hint}</p>
                     </div>
                     <div className="export-divider export-section">
                       <div className="export-row">

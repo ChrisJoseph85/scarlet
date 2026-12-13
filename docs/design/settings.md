@@ -24,7 +24,9 @@ Settings → Shortcuts → Playback lets the editor type the number of seconds i
 
 Settings → Shortcuts → Timeline lets the editor pick a modifier separately for moving an edge ten frames, dragging a cut without snapping, and clicking or dragging to add a time or range. Each starts on Shift and can use Option or Command on Mac, Alt or Ctrl on Windows and Linux. The three choices save with the preset and appear in keyboard help.
 
-Settings' heading row is the way back, the title and the tabs (General, Models, Skills, Styles, Shortcuts, Usage, Advanced, About) on one row, every card has one title style, skills are "Skills" everywhere (2026-11-29), and styles are "Styles" everywhere (the editor renamed Style guides to Styles on 2026-12-01).
+Settings has a sidebar with the way back, search and the sections. Skills, Styles and Learn each have one heading with their actions beside it. Skills and Styles show sync status beside the title on linked computers. Skill names, style names and studies use the same type as the rest of Settings. The Skills search field spans the list, and skill descriptions can wrap to a second line. A Learn study with no preview uses a short row like a style without artwork. The names are “Skills” and “Styles” throughout Scarlet.
+
+General uses rows separated by fine lines. Each row has a plain icon beside its title, with the field and help text aligned under the title. Keep the help text on the page background and use fills for controls and alerts (2026-12-12).
 
 **Increase limit** opens Settings → Advanced at **Requests at once** (2026-12-10). The current value stays in place until the editor chooses a different one. The warning **More at once uses your plan’s limits faster.** is bold.
 

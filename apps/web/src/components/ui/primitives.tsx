@@ -339,7 +339,7 @@ export function Segmented<const T extends string>({ id, label, options, value, o
           aria-label={option.detail ? option.label : undefined} aria-description={option.detail}
           onClick={() => onChange(option.value)}>
           {option.label}
-          {option.detail && <small className="block text-[11px] font-normal tnum opacity-85">{option.detail}</small>}
+          {option.detail && <small className="block text-detail font-normal tnum">{option.detail}</small>}
         </button>
       ))}
     </div>

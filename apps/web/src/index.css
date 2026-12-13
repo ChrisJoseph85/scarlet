@@ -12,8 +12,10 @@
   --color-raised: #272727;
   --color-line: #333333;
   --color-fg: #f1f1f1;
-  --color-muted: #b2b2b2;
-  --color-dim: #929292;
+  --color-muted: #bcbcbc;
+  --color-dim: #a0a0a0;
+  --text-detail: 12px;
+  --text-description: 13px;
   --color-ok: #7ed4b3;
   --color-warn: #edc285;
   --color-bad: #ffa09c;
@@ -149,8 +151,8 @@ input[type="range"] {
  * Shared component classes live in the components layer so per-element
  * utilities (w-auto, py-1, text-sm …) can still override them.
  *
- * Type scale, as the interface is really set, and the rule for new work: 11 (meta) · 11.5 (small notes) ·
- * 12 (secondary) · 12.5 (chat and rows) · 13 (body, buttons, menus) · 15 (titles) · 18 (page). Pick one of these.
+ * For reading, use 12px (text-detail) for times and metadata, 13px (text-description) for explanations
+ * and controls, 14px for transcripts and gallery names, and 15px for messages and row titles.
  * Corners: 4 (keys, tags) · 6 (rows, hover notes, small buttons) · 8 (buttons, fields) · 10 (menus, the picture) ·
  * 14 (bubbles, cards) · 999 (pills). Older rules that use other sizes stay as they are until their part is next touched.
  */

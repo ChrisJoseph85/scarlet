@@ -69,7 +69,7 @@ const WordParagraph = memo(function WordParagraph({ words, displayClock }: {
     const pause = gap >= INLINE_PAUSE_SECONDS ? formatPause(gap) : undefined;
     return <Fragment key={key}>{i > 0 && " "}{pause && <><span className="reading-pause" data-pause={pause} aria-hidden="true" title={`${pause} pause`} />{" "}</>}<span data-w={w.index} data-word-key={key} data-cut={w.cut ? "" : undefined} role="button" tabIndex={-1}
       data-log-label="Transcript word" data-log-control="transcript-word" aria-label={w.cut ? `${w.word.text} (unused in edit)` : w.word.text}
-      className={`rounded px-[2px] py-0.5 -mx-px cursor-pointer hover:bg-raised data-[current]:bg-hi data-[current]:text-bg data-[current]:hover:bg-hi ${w.cut ? "line-through text-dim decoration-dim/70" : "text-fg"}`}
+      className={`rounded px-px py-0.5 -mx-px cursor-pointer hover:bg-raised data-[current]:bg-hi data-[current]:text-bg data-[current]:hover:bg-hi ${w.cut ? "line-through text-dim decoration-dim/70" : "text-fg"}`}
       title={w.cut ? `Unused in edit · source ${clock(w.word.start)}` : `${transcriptTime(w.placements[0]!.start, displayClock)}${w.word.speaker ? ` · ${w.word.speaker}` : ""}`}>
       {w.word.text}
     </span></Fragment>;

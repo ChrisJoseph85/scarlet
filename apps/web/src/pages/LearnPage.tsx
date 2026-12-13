@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { SettingsSectionActions } from "./SettingsSectionActions";
 import type { LearnSession } from "@scarlet/shared";
 import { computerApi } from "../lib/computerApi";
 import { relTime } from "../lib/format";
@@ -7,7 +8,7 @@ import { isActiveTask } from "../lib/taskRun";
 import { useFileDropTarget } from "../lib/uiHooks";
 import { useLearnStore } from "../stores/learn";
 import { Dropdown, MenuItem } from "../components/shell/WorkspaceNavigation";
-import { ConfirmDialog, EmptyState, ErrorState, Icon, Loading, SectionTitle } from "../components/ui/primitives";
+import { ConfirmDialog, EmptyState, ErrorState, Icon, Loading } from "../components/ui/primitives";
 
 function sessionSummary(session: LearnSession): string {
   const bits: string[] = [];
@@ -82,13 +83,11 @@ export function LearnPage() {
   return (
     <section aria-label="Learn" className={`style-guides-drop-shell ${dropping ? "is-dropping" : ""}`}>
       <div {...dropProps} className="relative">
-        <SectionTitle right={
+        <SettingsSectionActions>
           <Link className="btn-primary" to="/settings/learn/new">
             <Icon name="plus" size={12} /> New study
           </Link>
-        }>
-          Learn
-        </SectionTitle>
+        </SettingsSectionActions>
         <p className="mb-4 text-muted">
           Drop reference videos or paste links so Scarlet can study their look and pacing into a linked Style and Skill.
         </p>
@@ -117,7 +116,7 @@ export function LearnPage() {
                   )
                   : undefined;
               return (
-                <div key={session.id} className="style-guide-entry">
+                <div key={session.id} className={previewUrl ? "style-guide-entry" : "style-guide-entry is-draft"}>
                   <Link to={`/settings/learn/${session.id}`} className="style-guide-card">
                     <div className="style-guide-thumb">
                       {previewUrl ? (
@@ -127,7 +126,7 @@ export function LearnPage() {
                           loading="lazy"
                         />
                       ) : (
-                        <span className="style-guide-thumb-empty">No videos yet</span>
+                        <span className="style-guide-thumb-empty">{session.videos.length ? "No preview yet" : "No videos yet"}</span>
                       )}
                     </div>
                     <div className="style-guide-card-body">

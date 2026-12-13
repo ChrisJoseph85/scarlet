@@ -1023,7 +1023,7 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .cut-preview:has(> .stage-topbar) { container: project-heading / inline-size; }
 @container project-heading (width < 35rem) {
   .stage-topbar-start, .stage-topbar-end { flex: 1 0 auto; }
-  .stage-topbar-end .version-pill { max-width: 126px; }
+  .stage-topbar-end .version-pill { max-width: 126px; gap: 4px; padding-inline: 6px; }
 }
 @container project-heading (width < 27.5rem) {
   .stage-topbar-end .version-pill { width: 36px; padding: 0; justify-content: center; }
@@ -1122,7 +1122,7 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .version-pill-icon { display: inline-flex; flex: none; color: var(--color-muted); }
 .version-pill-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .version-pill-sep { flex: none; color: rgb(255 255 255 / 28%); }
-.version-pill-meta { flex: none; color: var(--color-dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.version-pill-meta { flex: none; color: var(--color-dim); font-size: var(--text-detail); font-variant-numeric: tabular-nums; }
 .version-pill-chev { display: inline-flex; flex: none; color: var(--color-dim); margin-left: 1px; transition: transform 140ms ease; }
 .version-pill-chev.is-open { transform: rotate(180deg); }
 

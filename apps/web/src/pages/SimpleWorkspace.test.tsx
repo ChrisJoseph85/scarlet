@@ -10374,6 +10374,34 @@ it("lights the row of the call Scarlet's question is about in the column of edit
 
 /** The heading of Working or Done at the column's foot, which opens and folds its rows. */
 const columnPart = (name: "Working" | "Done") => [...editsColumn().querySelectorAll<HTMLButtonElement>(".review-sec")].find(b => b.querySelector("span")?.textContent === name)!;
+it("shows the sample edits on first open and remembers folding them", async () => {
+  const db = buildDb(true);
+  const sample = db.tasks.find(t => t.id === "task_chat_direct")!;
+  const tasks: ProjectData["tasks"] = [{ ...sample, context: { ...sample.context, sample: true } }];
+  data = {
+    ...data, tasks,
+    changes: db.changes.filter(c => c.taskId === sample.id),
+  };
+  useProjectStore.setState({ current: data });
+  await show();
+  expect(columnPart("Done").getAttribute("aria-expanded")).toBe("true");
+  expect(columnRows("Done").length).toBeGreaterThan(0);
+  const realRequest = { ...sample, id: "my_request", changeIds: [], instruction: "Add titles" };
+  await event(d => ({ ...d, tasks: [...tasks, realRequest] }));
+  expect(columnPart("Done").getAttribute("aria-expanded")).toBe("false");
+  await event(d => ({ ...d, tasks }));
+  expect(columnPart("Done").getAttribute("aria-expanded")).toBe("true");
+  await click(columnPart("Done"));
+  expect(columnPart("Done").getAttribute("aria-expanded")).toBe("false");
+  await act(async () => root.render(null));
+  await show();
+  expect(columnPart("Done").getAttribute("aria-expanded")).toBe("false");
+  await click(columnPart("Done"));
+  await event(d => ({ ...d, tasks: [...tasks, realRequest] }));
+  expect(columnPart("Done").getAttribute("aria-expanded")).toBe("true");
+  expect(columnRows("Done").length).toBeGreaterThan(0);
+});
+
 /** The row lit in the column: the cut or edit open on the card. */
 const columnOpen = () => { const row = editsColumn().querySelector('[aria-current="true"]'); return row ? columnWords(row) : undefined; };
 

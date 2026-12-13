@@ -3700,6 +3700,8 @@ export function Workspace() {
   const newToScarlet = editorRequests !== null
     ? editorRequests < STARTER_REQUEST_LIMIT
     : editorUsageLoaded && projectListReady && projectListCount <= 1;
+  // Show the example cuts straight away, until the editor picks a state for this version.
+  const showDone = doneOpen === null ? !!sampleTask && !hasRealProjectRequest : doneOpen === "1";
   const suggestSkills = !skillSuggestionsDismissed && !current.reviewStatus && !notesMode && !conversation && !hasRealProjectRequest && newToScarlet;
   const promptSuggestion = usePromptSuggestion(conversation?.tasks ?? requestTasks,
     !current.reviewStatus && !notesMode && !editingPaused && !rewordingItem && !suggestSkills &&
@@ -3963,8 +3965,8 @@ export function Workspace() {
       threadForRow: conversations.threadForRow,
       callTime: actions.callTime,
     }}
-    open={{ working: workingOpen, done: doneOpen === "1" }} onOpen={(section, open) => {
-      if (section === "done") return setDoneOpen(open ? "1" : null);
+    open={{ working: workingOpen, done: showDone }} onOpen={(section, open) => {
+      if (section === "done") return setDoneOpen(open ? "1" : sampleTask ? "0" : null);
       workingFoldedByUser.current = !open;
       setWorkingOpen(open);
     }}

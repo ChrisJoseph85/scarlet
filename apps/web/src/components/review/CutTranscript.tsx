@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { timelineDuration, withHandles, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { cutWords, type MappedWord } from "../../lib/transcriptMap";
 import { useTranscriptWindow } from "../transcript/useTranscriptWindow";
@@ -39,6 +39,87 @@ function tail(words: MappedWord[]) {
   return stop < 0 ? read(shown) + "…" : read(shown.slice(0, stop + 1));
 }
 
+/** Try progressively shorter excerpts. Keep the nearest words intact on both sides
+ * of the join, cutting the middle of the deletion before reducing its context. */
+function joinExcerpts(lead: string, cut: string, end: string, duration: string) {
+  const left = lead ? lead.slice(1).split(" ") : [];
+  const right = end ? end.split(" ") : [];
+  const tailLength = right.length;
+  const words = cut ? cut.split(" ") : [];
+  let edges = Math.min(LINE_WORDS / 2, Math.ceil(words.length / 2));
+  const excerpts = [];
+  for (;;) {
+    const removed = !edges ? duration : words.length <= edges * 2 ? cut
+      : `${words.slice(0, edges).join(" ")} … ${words.slice(-edges).join(" ")}`;
+    excerpts.push({
+      lead: left.length ? "…" + left.join(" ") : "",
+      removed,
+      end: right.join(" ") + (right.length < tailLength ? "…" : ""),
+    });
+    if (edges > 2) edges--;
+    else if (right.length > 2) right.pop();
+    else if (left.length > 2) left.shift();
+    else if (edges > 1) edges--;
+    else if (right.length > 1) right.pop();
+    else if (left.length > 1) left.shift();
+    else if (edges) edges = 0;
+    else return excerpts;
+  }
+}
+
+/** Measure the actual space left by the decisions. The two lines have different
+ * font weights, and the tinted cut also includes padding and a scissors icon. */
+function JoinLine({ lead, cut = "", end, duration = "" }: { lead: string; cut?: string; end: string; duration?: string }) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const options = useMemo(() => joinExcerpts(lead, cut, end, duration), [lead, cut, end, duration]);
+  const [index, setIndex] = useState(0);
+  useLayoutEffect(() => {
+    const line = ref.current!;
+    let widths: number[] | undefined;
+    const fit = () => {
+      const available = line.clientWidth;
+      if (!available) return;
+      if (!widths) {
+        const ctx = document.createElement("canvas").getContext("2d");
+        if (!ctx) return;
+        const setFont = (element: Element) => {
+          const style = getComputedStyle(element);
+          ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        };
+        setFont(line);
+        const context = options.map(({ lead, removed, end }) =>
+          ctx.measureText([lead, end].filter(Boolean).join(removed ? "  " : " ")).width
+          + (removed && (!lead || !end) ? ctx.measureText(" ").width : 0));
+        const mark = line.querySelector("del");
+        if (mark) {
+          setFont(mark);
+          const inset = mark.offsetWidth - ctx.measureText(mark.textContent ?? "").width;
+          widths = options.map(({ removed }, i) => context[i]! + inset + ctx.measureText(removed).width);
+        } else widths = context;
+      }
+      setIndex(widths.findIndex(width => width <= available - 1));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(line);
+    return () => observer.disconnect();
+  }, [options]);
+  // Even a single word on each side can be too wide. In that case clip the
+  // outer edges independently, following the direction of the spoken text.
+  const clipped = index < 0;
+  const shown = options.at(index) ?? options[0]!;
+  const full = [lead, cut || duration, end].filter(Boolean).join(" ");
+  return <EditCardRow label={duration ? "Before" : "After"}>
+    <p className="edit-card-what" ref={ref} title={full} dir={clipped ? "auto" : undefined} data-clip-join={clipped ? "" : undefined}>
+      {clipped && shown.lead ? <span className="join-lead"><span>{shown.lead}</span></span> : shown.lead}
+      {shown.lead && (duration || shown.end) && " "}
+      {duration && <del className="review-removed" dir={clipped ? "ltr" : undefined}><Icon name="scissors" size={13} />{shown.removed}</del>}
+      {duration && shown.end && " "}
+      {clipped && shown.end ? <span>{shown.end}</span> : shown.end}
+    </p>
+  </EditCardRow>;
+}
+
 function cutElsewhere(word: MappedWord, others: TimeRange[]) {
   const mid = midOf(word);
   return others.some(r => mid >= r.start && mid < r.end);
@@ -64,13 +145,9 @@ export function CutWordsLine({ timeline, media, range, length, others = [], show
       {shown ? <del className="review-removed">“{shown}”</del> : length}
     </p></EditCardRow>{fallbackNote}</>;
   }
-  const lead = leadIn(before), end = tail(after);
-  const result = [left, right].filter(Boolean).join(" ");
   return <>
-    <EditCardRow label="Before"><p className="edit-card-what" title={[lead, full || length, end].filter(Boolean).join(" ")}>
-      {lead && lead + " "}<del className="review-removed"><Icon name="scissors" size={13} />{shown || length}</del>{end && " " + end}
-    </p></EditCardRow>
-    <EditCardRow label="After"><p className="edit-card-what" title={result}>{result}</p></EditCardRow>
+    <JoinLine lead={leadIn(before)} cut={full} end={tail(after)} duration={length} />
+    <JoinLine lead={left} end={right} />
   </>;
 }
 

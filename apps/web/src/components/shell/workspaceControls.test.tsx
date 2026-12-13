@@ -160,6 +160,8 @@ it("searches skills across projects and agents even from an old project-filtered
     <Route path="skills" element={<SkillsPage />} />
   </Route></Routes>, "/settings/skills?project=a");
   expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Skills");
+  expect(el.querySelector('.page-heading a[href="/settings/skills/new"]')).toBeTruthy();
+  expect([...el.querySelectorAll("h2, h3")].filter(node => node.textContent === "Skills")).toHaveLength(1);
   const secondSkill = () => el.querySelector('a[href="/settings/skills/qa-b"]');
   expect(secondSkill()?.textContent).toContain("two-skill");
   expect(el.querySelector('[aria-label="Agent filter"]')).toBeNull();

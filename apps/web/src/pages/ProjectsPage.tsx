@@ -160,9 +160,8 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
       ref={box => { if (box) box.indeterminate = count > 0 && count < selectable.length; }} onChange={e => selectVisible(e.target.checked)} />
   </label>;
   // How many are selected and what can be done with them, there only while something is. It sits on the row that
-  // holds that box, over the row's words: the list's headings, or the page's title in the grid. It takes no room of
-  // its own, so no project moves from under the pointer when it comes in. In the grid it is outside the fieldset, so
-  // its buttons are turned off here while a batch runs.
+  // holds that box, over the list's headings or the page's title in the grid. In a tight grid the actions wrap below
+  // the toolbar. Outside the fieldset the buttons need their own disabled state while a batch runs.
   const selection = count > 0 && <div className="library-selection-bar">
     <span aria-hidden>{count} selected</span>
     <button type="button" className="btn-ghost" disabled={busy} onClick={() => void apply("archive")}>{archived ? "Unarchive" : "Archive"}</button>
@@ -393,26 +392,27 @@ export function ProjectsPage() {
                 Trash
               </span> : "Projects"}</h1>
               <span ref={selectionSlot} className="contents" />
-              <div className="flex-1" />
-              {!signIn && hasArchived && tab !== "trash" && <div className="view-switch library-filter" role="group" aria-label="Project status">
-                <button type="button" aria-pressed={tab === "active"} onClick={() => setTab("active")}>Active</button>
-                <button type="button" aria-pressed={tab === "archived"} onClick={() => setTab("archived")}>Archived</button>
-              </div>}
-              <span ref={selectAllSlot} className="contents" />
-              {list.length > 0 && tab !== "trash" && <div className="view-switch" role="group" aria-label="Project layout">
-                <button aria-label="List view" aria-pressed={view === "list"} title="List view" onClick={() => chooseView("list")}><Icon name="diff" size={15} /></button>
-                <button aria-label="Grid view" aria-pressed={view === "grid"} title="Grid view" onClick={() => chooseView("grid")}><Icon name="library" size={14} /></button>
-              </div>}
-              {/* Always in the same place, so nothing in the heading moves when a project goes to the Trash. Dim while it's empty. */}
-              {showTrashButton && <button type="button" className={`library-trash-button${trash.items.length ? "" : " is-empty"}`}
-                aria-pressed={tab === "trash"} aria-label={trash.items.length ? `Trash (${trash.items.length})` : "Trash"}
-                title={trash.items.length ? `Trash · ${plural(trash.items.length, "project")}` : "Trash is empty"}
-                onClick={() => setTab(tab === "trash" ? "active" : "trash")}>
-                <Icon name="trash" size={15} />
-                {trash.items.length > 0 && <span className="library-trash-badge" aria-hidden="true">{trash.items.length > 99 ? "99+" : trash.items.length}</span>}
-              </button>}
-              {!signIn && !empty && newProject}
-              <WindowActions />
+              <div className="library-tools">
+                {!signIn && hasArchived && tab !== "trash" && <div className="view-switch library-filter" role="group" aria-label="Project status">
+                  <button type="button" aria-pressed={tab === "active"} onClick={() => setTab("active")}>Active</button>
+                  <button type="button" aria-pressed={tab === "archived"} onClick={() => setTab("archived")}>Archived</button>
+                </div>}
+                <span ref={selectAllSlot} className="contents" />
+                {list.length > 0 && tab !== "trash" && <div className="view-switch" role="group" aria-label="Project layout">
+                  <button aria-label="List view" aria-pressed={view === "list"} title="List view" onClick={() => chooseView("list")}><Icon name="diff" size={15} /></button>
+                  <button aria-label="Grid view" aria-pressed={view === "grid"} title="Grid view" onClick={() => chooseView("grid")}><Icon name="library" size={14} /></button>
+                </div>}
+                {/* Always in the same place, so nothing in the heading moves when a project goes to the Trash. Dim while it's empty. */}
+                {showTrashButton && <button type="button" className={`library-trash-button${trash.items.length ? "" : " is-empty"}`}
+                  aria-pressed={tab === "trash"} aria-label={trash.items.length ? `Trash (${trash.items.length})` : "Trash"}
+                  title={trash.items.length ? `Trash · ${plural(trash.items.length, "project")}` : "Trash is empty"}
+                  onClick={() => setTab(tab === "trash" ? "active" : "trash")}>
+                  <Icon name="trash" size={15} />
+                  {trash.items.length > 0 && <span className="library-trash-badge" aria-hidden="true">{trash.items.length > 99 ? "99+" : trash.items.length}</span>}
+                </button>}
+                {!signIn && !empty && newProject}
+                <WindowActions />
+              </div>
             </header>
             {devices && hasMultipleDevices && !signIn && (list.length > 0 || (tab === "trash" && trash.items.length > 0)) && <div className="device-filter">
               <PreferenceSelect compact label="Show projects from" value={activeFilter} onChange={setFilter}

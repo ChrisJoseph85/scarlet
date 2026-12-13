@@ -1,18 +1,17 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { SettingsSectionActions } from "./SettingsSectionActions";
 import type { StyleGuideRecord } from "@scarlet/shared";
 import { BUILTIN_STYLE_GUIDES, builtinStyleGuideByName, type BuiltinStyleGuide } from "../lib/builtinStyleGuides";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
-import { useDeviceList } from "../lib/linkedDevices";
 import { isActiveTask } from "../lib/taskRun";
 import { useFileDropTarget } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
 import { useUiStore } from "../stores/ui";
 import { Dropdown, MenuItem } from "../components/shell/WorkspaceNavigation";
-import { ConfirmDialog, EmptyState, ErrorState, Icon, InlineError, Loading, SectionTitle, Spinner } from "../components/ui/primitives";
-import { SyncStatus } from "../components/ui/SyncStatus";
+import { ConfirmDialog, EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { StyleSpecimen } from "./style-guide/StyleSpecimen";
 
 const JSON_FILE = /\.json$/i;
@@ -65,7 +64,6 @@ export function StyleGuidesPage() {
   const load = useStyleGuidesStore(s => s.load);
   const create = useStyleGuidesStore(s => s.create);
   const learnEnabled = useUiStore(s => !!s.alphaFeatures.learnFromVideos);
-  const { view: devices } = useDeviceList();
   const [q, setQ] = useState("");
   const [importing, setImporting] = useState(false);
   const [importErr, setImportErr] = useState<string | null>(null);
@@ -123,6 +121,12 @@ export function StyleGuidesPage() {
     ? styleGuides.filter(g => g.name.toLowerCase().includes(query) || g.description.toLowerCase().includes(query))
     : styleGuides;
 
+  // Keep the default first and the remaining previews together, so a full-width draft never splits a row of pictures.
+  const entries = filtered.map(guide => {
+    const preset = !guide.preview ? builtinStyleGuideByName(guide.name) : undefined;
+    return { guide, preset, draft: !guide.preview && !preset };
+  }).sort((a, b) => Number(b.guide.isDefault) - Number(a.guide.isDefault) || Number(a.draft) - Number(b.draft));
+
   const existingByName = new Map(styleGuides.map(g => [g.name.toLowerCase(), g]));
 
   const useBuiltin = async (preset: BuiltinStyleGuide) => {
@@ -159,28 +163,21 @@ export function StyleGuidesPage() {
   return (
     <section aria-label="Styles" className={`style-guides-drop-shell ${dropping ? "is-dropping" : ""}`}>
       <div {...dropProps} className="relative">
-        <SectionTitle right={
-          <div className="flex items-center gap-2">
-            {learnEnabled && (
-              <Link className="btn-ghost" to="/settings/learn/new">
-                <Icon name="film" size={12} /> Learn from videos
-              </Link>
-            )}
-            <button type="button" className="btn-ghost" disabled={importing} onClick={() => void pickFile()}>
-              <Icon name="upload" size={12} /> {importing ? "Importing…" : "Import file"}
-            </button>
-            <Link className="btn-primary" to="/settings/styles/new">
-              <Icon name="plus" size={12} /> New style
+        <SettingsSectionActions>
+          {learnEnabled && (
+            <Link className="btn-ghost" to="/settings/learn/new">
+              <Icon name="film" size={12} /> Learn from videos
             </Link>
-          </div>
-        }>
-          <span className="section-title-with-sync">
-            Styles
-            <SyncStatus query={{ devices, kinds: ["style"] }} />
-          </span>
-        </SectionTitle>
+          )}
+          <button type="button" className="btn-ghost" disabled={importing} onClick={() => void pickFile()}>
+            <Icon name="upload" size={12} /> {importing ? "Importing…" : "Import file"}
+          </button>
+          <Link className="btn-primary" to="/settings/styles/new">
+            <Icon name="plus" size={12} /> New style
+          </Link>
+        </SettingsSectionActions>
         <p className="mb-4 text-muted">
-          Your default style applies automatically. Type <span className="font-mono text-fg">@name</span> in chat or in a skill to use another, or drop a style file (<span className="font-mono text-fg">.json</span>, <span className="font-mono text-fg">.md</span>, <span className="font-mono text-fg">.yaml</span>, <span className="font-mono text-fg">.pdf</span>, or <span className="font-mono text-fg">.cube</span>) anywhere here.
+          Your default style applies automatically. Type <span className="font-medium text-fg">@name</span> to use another, or drop a style file here.
         </p>
 
         <InlineError>{importErr}</InlineError>
@@ -205,11 +202,10 @@ export function StyleGuidesPage() {
             <EmptyState icon="image" title="No styles match" />
           ) : (
             <div className="style-guides-grid">
-              {filtered.map(guide => {
-                const fallbackPreset = !guide.preview ? builtinStyleGuideByName(guide.name) : undefined;
+              {entries.map(({ guide, preset, draft }) => {
                 const meta = guideMetaSummary(guide);
                 return (
-                  <div key={guide.id} className="style-guide-entry">
+                  <div key={guide.id} className={`style-guide-entry${draft ? " is-draft" : ""}`}>
                     <Link to={`/settings/styles/${guide.id}`} className="style-guide-card">
                       <div className="style-guide-thumb">
                         {guide.preview ? (
@@ -218,8 +214,8 @@ export function StyleGuidesPage() {
                             alt={`Preview of @${guide.name}`}
                             loading="lazy"
                           />
-                        ) : fallbackPreset ? (
-                          <StyleSpecimen preset={fallbackPreset} />
+                        ) : preset ? (
+                          <StyleSpecimen preset={preset} />
                         ) : (
                           <span className="style-guide-thumb-empty">No preview yet</span>
                         )}
