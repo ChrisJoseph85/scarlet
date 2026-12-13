@@ -2537,7 +2537,7 @@ it("saves a note on the raw file in Notes mode, at the moment picked or on scree
   expect(container.querySelector(".composer-aim-line")?.textContent).toContain("A-cam interview");
   expect(container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.placeholder).toBe("Add a note…");
   await type("Great laugh. Keep all of it.");
-  expect(container.querySelector(".composer-send")?.getAttribute("aria-label")).toBe("Save note");
+  expect(container.querySelector(".composer-send.is-save")?.getAttribute("aria-label")).toBe("Save note");
   await submit();
   expect(useProjectStore.getState().createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ mediaId: source.id, time: 312.4, text: "Great laugh. Keep all of it." }));
   expect(vi.mocked(useProjectStore.getState().createNote).mock.calls[0]![1]).not.toHaveProperty("assignTo");

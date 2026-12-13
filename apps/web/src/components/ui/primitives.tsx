@@ -381,7 +381,8 @@ const iconPaths: Record<IconName, ReactNode> = {
   play: <path d="M4 2.5v11l9-5.5z" fill="currentColor" stroke="none" />,
   pause: <path d="M4 3v10M12 3v10" strokeWidth="2.4" />,
   fullscreen: <path d="M6 2H2v4m8-4h4v4M2 10v4h4m4 0h4v-4" />,
-  mic: <path d="M8 2a2.5 2.5 0 0 1 2.5 2.5v4A2.5 2.5 0 0 1 8 11a2.5 2.5 0 0 1-2.5-2.5v-4A2.5 2.5 0 0 1 8 2zM3.5 8.5a4.5 4.5 0 0 0 9 0M8 13v2" />,
+  mic: <><rect x="5.5" y="1" width="5" height="9" rx="2.5" fill="currentColor" stroke="none" />
+    <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.25" /></>,
   stop: <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" stroke="none" />,
   plus: <path d="M8 3v10M3 8h10" />,
   chevron: <path d="M6 3l5 5-5 5" />,

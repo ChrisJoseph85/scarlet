@@ -809,6 +809,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     clearLabel: targetIsPoint ? `Take “${placeTag}” off: the message is about the whole video` : newEditInstead!,
     onClear: takeOffTarget,
   } : undefined);
+  const showCheck = rewording || noteMode;
   const saveLabel = rewording ? "Save the new words" : sendLabel;
   function changeText(text: string) {
     dismissFirstEditHint();
@@ -1126,9 +1127,9 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           {!voiceBar && offerSignIn && <button type="button" className="btn-primary shrink-0 px-2 text-[12px]" data-log-control="sign-in-to-send"
             aria-haspopup="dialog" title="Sign in to send" disabled={pickingRange || busy || speech.busy}
             onClick={() => void trackSave(submitText())}>Sign in to send</button>}
-          {!voiceBar && !offerSignIn && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
+          {!voiceBar && !offerSignIn && <button type="button" className={showCheck ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
             disabled={pickingRange || !hasDraft || onlyTime || busy || speech.busy || (!rewording && !noteMode && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void trackSave(submitText())}>
-            <Icon name={rewording || noteMode ? "check" : "arrow"} size={17} />
+            <Icon name={showCheck ? "check" : "arrow"} size={19} />
           </button>}
         </div>
         {payingByKey && !voiceBar && <div className="request-limit-hint" role="status">
