@@ -285,12 +285,15 @@ it("always renders a thumbnail swirl and shimmer on busy Working rows, respects 
         }),
       ],
     });
-    await act(async () => root.render(
+    let seed = 0;
+    vi.spyOn(Math, "random").mockImplementation(() => (++seed % 10) / 10);
+    const render = () => act(async () => root.render(
       <div data-workspace="">
         <ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working: true, done: false }} onOpen={() => {}} onStopWorking={() => {}} />
       </div>,
     ));
 
+    await render();
     const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
     expect(rows).toHaveLength(3);
     // Every busy Working row renders the swirl and shimmer overlay on its thumbnail even without a statusWord or value.
@@ -300,6 +303,15 @@ it("always renders a thumbnail swirl and shimmer on busy Working rows, respects 
     expect(rows[1]!.querySelector(".review-poster-shimmer .review-poster-shimmer-swirl")).not.toBeNull();
     expect(rows[1]!.querySelector(".review-poster-shimmer .review-poster-shimmer-counter")).not.toBeNull();
     expect(rows[1]!.querySelector(".review-poster-shimmer .review-poster-shimmer-rim")).not.toBeNull();
+
+    // Frames start apart and drift independently, without jumping on a progress update.
+    const timings = () => [...container.querySelectorAll<HTMLElement>(".review-poster-shimmer")]
+      .map(({ style }) => [style.getPropertyValue("--work-delay"), style.getPropertyValue("--work-duration")]);
+    const initial = timings();
+    expect(new Set(initial.map(([delay]) => delay)).size).toBe(3);
+    expect(new Set(initial.map(([, duration]) => duration)).size).toBe(3);
+    await render();
+    expect(timings()).toEqual(initial);
 
     // A revision keeps its own visible status and a single Stop control.
     const revision = rows[2]!;
