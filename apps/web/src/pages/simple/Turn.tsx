@@ -20,6 +20,7 @@ import { decidedPassCalls, isDialoguePass, isOpenPass, openPass, waitsToPlay } f
 import { aboutOne, aimOf, closingReply, notesStillAsked, threadRuns, waitingToStart, type Run } from "../../lib/requestRuns";
 import { runIsActive, spentLabel } from "../../lib/taskRun";
 import { firstCutDeliveries, isRecheck, isRedo, requestTarget, revisionTarget, threadConversation, type Thread, type ThreadEntry } from "../../lib/threads";
+import { useKeptAfterStop } from "../../lib/revisionNotices";
 import { useSameItems } from "../../lib/uiHooks";
 import { useNearView } from "../../lib/useNearView";
 import { useProjectStore } from "../../stores/project";
@@ -416,6 +417,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   const handledInRail = (run: Run) => run !== owner && aboutOne(run) && isCardAction(run)
     && (isWorking(run.task.state) || run.task.state === "queued")
     && (hasRows ? !!rowOf(run) : !listLoaded);
+  const keptAfterStop = useKeptAfterStop(projectId, thread.tasks);
   const nested = new Map(owner && hasRows ? runs.flatMap(run => {
     if (isUserRevision(run) || handledInRail(run)) return [];
     const key = run !== owner && aboutOne(run) && !settled(run) ? rowOf(run) : undefined;
@@ -604,7 +606,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     // The requests about one of this block's cuts or edits, each pointing back to its conversation.
     const below = run === owner ? [...nested].map(([root, key]) => ({ key, run: runs.find(r => r.root === root)! })) : [];
     const nests: Nest[] = below.map(({ key, run: about }) => ({
-      key, needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
+      key, needs: about.task.state === "waiting_for_user" || (!runIsActive(about.task) && !keptAfterStop.includes(about.task.id)),
       interruption: runEnded(about.task) ? { threadId: thread.id, root: about.root, taskId: about.task.id } : undefined,
     }));
     const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, replyHasPill: pillOnReply && !!editPill, fallbackPill: pillOnReply ? undefined : editPill }) : undefined;

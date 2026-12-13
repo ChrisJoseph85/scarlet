@@ -38,10 +38,11 @@ it("remembers kept edits per thread and notices storage changing underneath", ()
 it("says which edits of a row a Keep would newly keep, so taking it back leaves the ones kept before it", () => {
   const row = [{ changeId: "chg", spot: 0 }, { changeId: "chg", spot: 1 }, { changeId: "chg", spot: 2 }];
   keepEdits("prj", "row", [row[1]!]);
-  expect(notYetKept("prj", "row", row)).toEqual([row[0], row[2]]);
-  expect(notYetKept("prj", "elsewhere", row)).toEqual(row);
+  const thread = { id: "row", changes: [] };
+  expect(notYetKept("prj", thread, row)).toEqual([row[0], row[2]]);
+  expect(notYetKept("prj", { ...thread, id: "elsewhere" }, row)).toEqual(row);
   keepEdits("prj", "row", row);
-  expect(notYetKept("prj", "row", row)).toEqual([]);
+  expect(notYetKept("prj", thread, row)).toEqual([]);
 });
 
 it("tells the engine what the editor kept, under the identity the Keep is recorded by, so the request's runs hear of it", () => {

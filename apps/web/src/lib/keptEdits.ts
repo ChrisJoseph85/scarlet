@@ -116,10 +116,17 @@ function parseReviewKeys(keys: readonly string[]) {
 
 export type KeptRef = EditRef & { recheck?: string; reviewRef?: EditRef } & Partial<Pick<ThreadEdit, "label" | "check" | "range">>;
 
-/** The edits among `refs` that aren't kept yet: the ones a Keep of them all would newly keep, and ⌘Z would take back. */
-export function notYetKept<T extends KeptRef>(projectId: string, threadId: string, refs: readonly T[]): T[] {
-  const kept = read(projectId, threadId);
-  return refs.filter(ref => !kept.has(reviewKey(ref)));
+type ReviewThread = Pick<Thread, "id" | "changes" | "flagged">;
+
+/** Only a new human decision belongs to this Keep's undo step, including on a linked computer. */
+export function notYetKept<T extends KeptRef>(projectId: string, thread: ReviewThread, refs: readonly T[]): T[] {
+  const local = read(projectId, thread.id);
+  const pending = readUnkept(projectId, thread.id);
+  const { keys, automatic } = engineKeys(thread);
+  return refs.filter(ref => {
+    const key = reviewKey(ref);
+    return !local.has(key) && (!keys.has(key) || automatic.has(key) || pending.has(key) || unkept.has(sessionKey(projectId, thread.id, key)));
+  });
 }
 
 export function keepEdits(projectId: string, threadId: string, refs: KeptRef[], version?: string) {
@@ -290,7 +297,7 @@ if (typeof window !== "undefined") {
 }
 
 /** What a Keep the engine recorded on a change reads as here (`reviewKey`). */
-function engineKeys(thread: Thread | undefined) {
+function engineKeys(thread: ReviewThread | undefined) {
   const keys = new Set<string>();
   const automatic = new Set<string>();
   if (!thread) return { keys, automatic };

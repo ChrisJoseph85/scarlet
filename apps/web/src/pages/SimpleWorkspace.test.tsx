@@ -10547,13 +10547,13 @@ it("omits the N-of-M counter on flagged edit cards while stepping through Needs 
   expect([columnOpen(), place()]).toEqual(["long pause", undefined]);
 });
 
-it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a kept edit whose revision stopped early and offers Resume", async () => {
+function stoppedCaptionRevision(check?: string) {
   appliedEdits();
   idle();
   const thread = threadWith("chg_approved_2");
-  // The project's one edit, kept. The editor sent it back, and that request stopped early: it is the only row there is.
+  // A single edit, followed by a request to revise it that stopped early.
   vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
-    edits: threadId === thread.id ? [{ changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.2, end: 2.4 }, previous: [] }] : [] }));
+    edits: threadId === thread.id ? [{ changeId: "chg_approved_2", spot: 1, label: "captions", check, range: { start: 0.2, end: 2.4 }, previous: [] }] : [] }));
   const base = data.tasks.find(t => t.id === "task_done")!, now = new Date().toISOString();
   data = { ...data, changes: data.changes.filter(c => c.id === "chg_approved_2"),
     tasks: [...data.tasks, { ...base, id: "task_made", kind: "edit" as const, instruction: "Tighten the wrap, add music and captions.",
@@ -10562,6 +10562,40 @@ it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a k
       instruction: "Bigger captions.", createdAt: now, startedAt: now, finishedAt: now, expectedSeconds: undefined,
       context: { threadId: thread.id, changeId: "chg_approved_2", editIndex: 1, time: 0.2, end: 2.4, message: "Bigger captions." } }] };
   useProjectStore.setState({ current: data });
+  return thread;
+}
+
+it.each(["new", "kept here", "kept elsewhere"])("moves an edit to Done when Keep follows a stopped revision (%s)", async prior => {
+  const thread = stoppedCaptionRevision(prior === "new" ? CHECK : undefined);
+  if (prior === "kept here") localStorage.setItem(`scarlet.kept-edits.v1/${PRJ}/${thread.id}`, JSON.stringify(["chg_approved_2/1"]));
+  if (prior === "kept elsewhere") {
+    const kept = [{ spot: 1, threadId: thread.id, at: "2026-11-01T12:00:00.000Z" }];
+    data = { ...data, changes: data.changes.map(c => ({ ...c, kept })) };
+    useProjectStore.setState({ current: data });
+  }
+  vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
+  await show();
+  expect(columnRows("Needs review").map(columnWords)).toEqual(["captions"]);
+  await click(rowNamed("captions"));
+  // Opening the project can sync an earlier decision from this computer.
+  vi.mocked(api.keepEdits).mockClear();
+  await onTestClock(async wait => {
+    await click(buttonIn(editPanel()!, "Keep")!);
+    await wait(3000);
+    expect(columnRows("Needs review").map(columnWords)).toEqual([]);
+    expect(columnRows("Done").map(columnWords)).toEqual(["captions"]);
+    expect(buttonIn(container.querySelector('.unit[data-run="task_fix"]')!, "Resume")).toBeDefined();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })); });
+    await wait(0);
+    expect(columnRows("Needs review").map(columnWords)).toEqual(["captions"]);
+    expect(api.unkeepEdits).toHaveBeenCalledTimes(prior === "new" ? 1 : 0);
+    expect(api.keepEdits).toHaveBeenCalledTimes(prior === "new" ? 1 : 0);
+  });
+});
+
+it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a kept edit whose revision stopped early and offers Resume", async () => {
+  const thread = stoppedCaptionRevision();
   localStorage.setItem(`scarlet.kept-edits.v1/${PRJ}/${thread.id}`, JSON.stringify(["chg_approved_2/1"]));
   await showFolded();
   await act(async () => {});

@@ -14,6 +14,7 @@ import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../compone
 import { useEditPreviewCheckpoint } from "./useEditPreviewCheckpoint";
 import { editReplyTarget, recordEditReview, recordEditReviews } from "../../lib/editReviews";
 import { forgetCalls, recordUndo, undoLast, type CallStep } from "../../lib/undo";
+import { recordRevisionReceipt } from "../../lib/revisionNotices";
 import { editKey, keepEdits, notYetKept } from "../../lib/keptEdits";
 import { currentRunChoice, PROJECT_MODEL_UNAVAILABLE, resumeRunChoice } from "../../components/agent/AgentChip";
 import type { AskedSubject, PausedAt } from "../../components/agent/Composer";
@@ -2155,17 +2156,19 @@ export function Workspace() {
       byThread.set(focusThread.id, reviewingMark ? [reviewingEdit] : editsByRow[shownRow] ?? [reviewingEdit]);
     }
     const primaryEdits = byThread.get(focusThread.id) ?? [];
-    const primaryFresh = notYetKept(current.id, focusThread.id, primaryEdits);
+    const primaryFresh = notYetKept(current.id, focusThread, primaryEdits);
     const extraParts: { threadId: string; refs: Omit<ThreadEdit, "at">[] }[] = [];
     for (const [tid, edits] of byThread) {
       if (tid === focusThread.id) continue;
-      const fresh = notYetKept(current.id, tid, edits);
+      const thread = threads.find(t => t.id === tid);
+      if (!thread) continue;
+      const fresh = notYetKept(current.id, thread, edits);
       if (fresh.length) extraParts.push({ threadId: tid, refs: fresh });
     }
     let keptAny = false;
-    if (primaryEdits.length && keepEdits(current.id, focusThread.id, primaryEdits, head ?? undefined)) {
+    if (primaryFresh.length && keepEdits(current.id, focusThread.id, primaryFresh, head ?? undefined)) {
       keptAny = true;
-      if (primaryFresh.length > 1) recordEditReviews(current.id, primaryFresh, "keep");
+      if (primaryEdits.length > 1) recordEditReviews(current.id, primaryFresh, "keep");
       else recordEditReview(current.id, threadTimeline.selectedTarget, "keep");
     }
     for (const part of extraParts) {
@@ -2174,7 +2177,13 @@ export function Workspace() {
         recordEditReviews(current.id, part.refs, "keep");
       }
     }
-    if (keptAny) {
+    // A stopped revision can be the only reason an already-kept edit still waits.
+    // Leave its recovery in the conversation, but let this Keep settle the row.
+    const stopped = railRow?.nests.flatMap(n => n.needs && n.interruption &&
+      (!reviewingMark || (n.interruption.threadId === focusThread.id && n.key === editKey(reviewingEdit)))
+      ? [n.interruption.taskId] : []) ?? [];
+    for (const id of stopped) recordRevisionReceipt(current.id, id, { keptAfterStop: true });
+    if (keptAny || stopped.length) {
       const undone = undoneEdit(reviewingEdit);
       recordUndo({
         kind: "keep",
@@ -2182,6 +2191,7 @@ export function Workspace() {
         projectId: current.id, branch: activeBranch, branchId: current.project.branchId,
         threadId: focusThread.id,
         refs: primaryFresh,
+        ...(stopped.length && { stoppedRevisions: stopped }),
         ...(reviewingMark && { reviewBar: { part: selectedPart } }),
         ...(extraParts.length > 0 && { extraParts }),
         ...undone,

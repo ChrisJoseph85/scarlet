@@ -29,6 +29,8 @@ export type UndoStep = {
   word: "Keep" | "Done";
   threadId: string;
   refs: KeptRef[];
+  /** Interrupted revisions whose rows this Keep moved to Done. */
+  stoppedRevisions?: string[];
   /** Additional threads' edits kept together when a row combines edits across requests. */
   extraParts?: { threadId: string; refs: KeptRef[] }[];
   /** The edit the card was on, opened again once its Keep is taken back. */
@@ -336,6 +338,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
     notice: { id: noticeId, projectId, branch, stepId: step.id, phase: "undoing", word: noticeWord(stepWord(step)), name: stepName(step), restored: restoredBy(step) } });
   try {
     if (step.kind === "keep") {
+      for (const id of step.stoppedRevisions ?? []) recordRevisionReceipt(projectId, id, { keptAfterStop: false });
       if (step.refs.length) unkeepEdits(projectId, step.threadId, step.refs);
       for (const part of step.extraParts ?? []) if (part.refs.length) unkeepEdits(projectId, part.threadId, part.refs);
     }
