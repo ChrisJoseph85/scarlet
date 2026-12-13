@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentHost as Host } from "@scarlet/agent";
 import { createProject } from "@scarlet/timeline";
 import { isSideCheck, ScarletClient, sideCheckSlots, type AgentHost, type Task } from "@scarlet/shared";
@@ -11,6 +11,7 @@ import { accessToken } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { createTask } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
+import * as machine from "./machine.js";
 
 let dataDir: string;
 let workspace: ScarletApp;
@@ -19,11 +20,14 @@ const host: AgentHost = { id: "host", name: "Test", userId: "user", platform: "t
 const by = { type: "scarlet", name: "Scarlet" } as const;
 
 beforeEach(async () => {
+  // Queue ordering is independent of the host's memory and the first macOS reading.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   dataDir = await mkdtemp(join(tmpdir(), "scarlet-side-checks-"));
   workspace = createApp({ dataDir, env: {}, log: () => {} });
   ({ ctx } = workspace);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await ctx.close();
   await rm(dataDir, { recursive: true, force: true });
 });

@@ -8,7 +8,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
 import { AREA_HOLDS_AT, AREA_PICTURE_CHANGE, AREA_SIDES, SHOW_EDGE_HEIGHT, SHOW_EDGE_STEP, SHOW_EDGE_VERSION, SHOW_EDGE_WIDTH, assignAreas, edgeBits, edgeBytes, sideFits,
-  type AreaBox, type AreaSide, type HeldArea, type ShowArea, type TaskAttempt } from "@scarlet/shared";
+  type AreaBox, type AreaSide, type HeldArea, type ShowArea, type Task, type TaskAttempt } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest, notFound } from "../errors.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
@@ -19,6 +19,8 @@ import { clip, humanDuration } from "../logText.js";
 import { FINISHED_TASK, areaCheckSaved, createTask } from "./tasks.js";
 import { requireActiveAttempt } from "./taskAttempt.js";
 import { pictureChanges } from "./pictureCuts.js";
+import { effectiveRenderLimits } from "./machine.js";
+import { FRAME_MEMORY_WAIT_MS } from "./pictureWork.js";
 import { withFrames, type VideoMedia } from "./pictureReading.js";
 
 export interface ShowAreaState {
@@ -209,7 +211,6 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
   // One look serves the frames near it in a stretch: a second within a few minutes of one being looked at starts none.
   const NEAR = 150;
   const taken: number[] = live.map(task => task.context.areaCheck!.at);
-  const open = () => watched.filter(task => !FINISHED_TASK.has(ctx.repos.tasks.get(task.id)?.state ?? "done"));
   const result = () => {
     const current = watched.map(task => ctx.repos.tasks.get(task.id));
     const waiting = current.filter(task => task && !FINISHED_TASK.has(task.state)).length;
@@ -218,8 +219,17 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
   };
   // Woken as a look this engine runs changes state; read again every half second for looks another engine runs.
   const settle = async () => {
-    while (open().length && Date.now() < deadline) {
-      const ids = new Set(open().map(task => task.id));
+    let heldAt: number | undefined;
+    while (Date.now() < deadline) {
+      const pending = watched.map(task => ctx.repos.tasks.get(task.id)).filter((task): task is Task => !!task && !FINISHED_TASK.has(task.state));
+      if (!pending.length) return;
+      // Wait out a brief dip as the frame reader does. If every remaining check
+      // is held, return them as waiting while they keep their place in line.
+      if (pending.every(task => task.state === "queued") && effectiveRenderLimits(ctx.settings()).lowMemory) {
+        heldAt ??= Date.now();
+        if (Date.now() - heldAt >= FRAME_MEMORY_WAIT_MS) return;
+      } else heldAt = undefined;
+      const ids = new Set(pending.map(task => task.id));
       await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && ids.has(e.task.id));
     }
   };

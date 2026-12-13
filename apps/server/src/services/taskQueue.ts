@@ -160,9 +160,10 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       logBlocked(row, "capability");
       continue;
     }
-    // Memory may have dropped between the watch request and a host taking it.
-    // Keep its place without occupying a model slot while video reads are paused.
-    if (task.context.watchCheck && !task.context.watchCheck.learnVideoId && effectiveRenderLimits(ctx.settings()).lowMemory) {
+    // Both a screen-area check and a watch need the project's picture reader.
+    // Keep their place without occupying a model slot while decoding is paused.
+    const needsPictures = task.kind === "area_check" || (task.context.watchCheck && !task.context.watchCheck.learnVideoId);
+    if (needsPictures && effectiveRenderLimits(ctx.settings()).lowMemory) {
       logBlocked(row, "low_memory");
       continue;
     }

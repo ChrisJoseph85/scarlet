@@ -8,6 +8,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { appendTaskEvent, createTask, saveTask } from "./tasks.js";
 import { storeVersion } from "./timeline.js";
+import * as machine from "./machine.js";
 
 let dataDir: string;
 let app: ScarletApp;
@@ -17,6 +18,8 @@ const editor = { type: "human", name: "Editor" } as const;
 const scarlet = { type: "scarlet", name: "Scarlet" } as const;
 
 beforeEach(async () => {
+  // These tests can claim a frame check before macOS has returned its first memory sample.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   dataDir = await mkdtemp(join(tmpdir(), "scarlet-lifecycle-"));
   app = createApp({ dataDir, env: {}, log: () => {} });
   project = app.ctx.repos.projects.insert(createProject("Lifecycle fixture"));

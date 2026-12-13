@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture } from "@scarlet/render";
 import { ATTEMPT_HEADER, SHOW_EDGE_VERSION, TASK_HEADER, type Task } from "@scarlet/shared";
 import { createProject } from "@scarlet/timeline";
@@ -11,12 +11,18 @@ import { accessToken } from "../auth.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 import { askAreas, editShowAreas, showArea } from "./showArea.js";
 import { completeTask, createTask } from "./tasks.js";
+import { claimTask } from "./taskQueue.js";
+import * as machine from "./machine.js";
 import type { VideoMedia } from "./pictureReading.js";
 import * as pictureReading from "./pictureReading.js";
 import * as pictureCuts from "./pictureCuts.js";
 
 let directory: string, workspace: ScarletApp, projectId: string;
 const recordings: Record<string, VideoMedia> = {};
+beforeEach(() => {
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+});
+afterEach(() => { vi.restoreAllMocks(); });
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), "scarlet-show-area-"));
   workspace = createApp({ dataDir: directory, env: {}, log: () => {} });
@@ -72,6 +78,38 @@ function answering(media: VideoMedia, area: (at: number) => number[]) {
 function asker(): Task {
   return createTask(workspace.ctx, { projectId, kind: "edit", agent: "codex", instruction: "Frame the demo", createdBy: { type: "human", name: "Editor" } });
 }
+
+it("holds frame checks while decoding is paused and lets the parent continue without losing the waiting check", async () => {
+  const { ctx } = workspace, media = { ...recordings.camera!, id: "check-memory" };
+  ctx.repos.projects.putMedia(projectId, media, "ready");
+  const host = ctx.repos.hosts.put({ id: "host_area", name: "Mac", userId: "user", platform: "darwin", online: true,
+    agents: [{ id: "codex", installed: true }], lastSeenAt: new Date().toISOString() });
+  const taskId = claimTask(ctx, host, asker().id)!.id;
+  const memory = vi.mocked(machine.effectiveRenderLimits);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    const ask = () => askAreas(ctx, media, { seconds: [10, 400], taskId, waitMs: 60_000 });
+    const result = ask(), started = Date.now();
+    await vi.advanceTimersByTimeAsync(1);
+    const [check] = ctx.repos.tasks.select("kind = 'area_check' AND json_extract(json, '$.context.checksTaskId') = ?", [taskId]);
+    memory.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
+    expect(claimTask(ctx, host, check!.id)).toBeNull();
+    const elapsed = result.then(() => Date.now() - started);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await elapsed).toBeLessThan(5_000);
+    expect(await result).toEqual({ asked: 1, answered: 0, waiting: 1 });
+
+    // A new ask can join the held check. A brief dip shouldn't make that ask return empty.
+    const waiting = ask();
+    await vi.advanceTimersByTimeAsync(500);
+    memory.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+    const resumed = claimTask(ctx, host, check!.id)!;
+    expect(resumed.context.areaCheck).toEqual({ mediaId: media.id, at: 10 });
+    await saveAnswer(media, resumed, [0, 0, 1, 1]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await waiting).toEqual({ asked: 0, answered: 1, waiting: 0 });
+  } finally { vi.useRealTimers(); }
+});
 
 it("answers an unset or single whole picture without scanning, then measures a cropped window", async () => {
   const { ctx } = workspace;

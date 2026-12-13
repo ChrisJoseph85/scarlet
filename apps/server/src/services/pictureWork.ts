@@ -8,6 +8,8 @@ import { logElapsed, logRender, resolveVideoEncoder, type HwAccel } from "@scarl
 export { machineBusy } from "@scarlet/render";
 
 export const WATCH_LOW_MEMORY = "This computer is low on memory. Scarlet can check the video when more memory is available.";
+/** Give a paused frame and the check that needs it time for another memory sample. */
+export const FRAME_MEMORY_WAIT_MS = 2_500;
 
 /**
  * Decoding pictures from long 4K recordings takes several cores per FFmpeg, and a dialogue pass asks for dozens of
@@ -240,7 +242,7 @@ export class PictureLane {
           if (!paused || turn.rank >= 2 || kept) { clearTimeout(timeout); timeout = undefined; return; }
           if (defer) return leave(defer);
           if (thumbnail || demand) timeout ??= setTimeout(() =>
-            leave(new HttpError(503, "low_memory", "Waiting for memory to load pictures. Try again shortly.")), 2_500);
+            leave(new HttpError(503, "low_memory", "Waiting for memory to load pictures. Try again shortly.")), FRAME_MEMORY_WAIT_MS);
         },
       };
       const leave = (reason: unknown) => {
