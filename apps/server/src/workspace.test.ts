@@ -888,7 +888,11 @@ it("keeps a transcript readable and waits for memory between alignment turns", a
   });
   try {
     const pending = transcribeMedia(t.ctx, project.id, t.media);
-    await vi.waitFor(() => expect(t.linked()?.aligning?.through).toBe(10.5));
+    // The first turn saves the readable words before the next turn checks its files and asks for memory.
+    await vi.waitFor(() => {
+      expect(t.linked()?.aligning?.through).toBe(10.5);
+      expect(t.task().progress?.blockedBy).toBe("memory");
+    }, { timeout: 10_000 });
     expect(turns).toEqual([1]);
     expect(t.task().state).toBe("running");
     const held = t.task().progress;
