@@ -8,7 +8,7 @@ import { pictureLane } from "../services/pictureWork.js";
 import { ALL_CACHE_SCOPES, claimProjectCache, clearClaimedCache, libraryDisk, missingSource, storageProjects, validateSelection } from "../services/storage.js";
 import { libraryMedia } from "../services/libraryMedia.js";
 import { purgeDate, removeTrashed } from "../services/trash.js";
-import { listFolderVideos, resolveFolderVideo } from "../services/videoFolders.js";
+import { folderUnavailable, listFolderVideos, resolveFolderVideo } from "../services/videoFolders.js";
 import { canBrowseVideoFolders } from "./libraryAccess.js";
 import { jsonBody, optionalNumberParam } from "./util.js";
 
@@ -26,10 +26,14 @@ export function storageRoutes(ctx: Ctx) {
   // Settings › Media › All media and remote video selection: every file in projects plus videos in Scarlet's video folders.
   r.get("/storage/media", async c => {
     const canSendVideos = canBrowseVideoFolders(c);
+    let unavailable = false;
     const [projects, folderVideos] = await Promise.all([
       libraryMedia(ctx),
-      canSendVideos ? listFolderVideos(ctx, { signal: c.req.raw.signal }) : [],
+      canSendVideos ? listFolderVideos(ctx, { signal: c.req.raw.signal, onUnavailable: () => { unavailable = true; } }) : [],
     ]);
+    if (unavailable && !folderVideos.length && !projects.some(p => p.files.length)) {
+      throw folderUnavailable();
+    }
     return c.json({ projects, folderVideos, canSendVideos });
   });
   // Thumbnail frame for a video in Scarlet's default video folder or an enabled shared folder.

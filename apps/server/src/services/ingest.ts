@@ -671,7 +671,8 @@ export async function ingestMedia(
     if (!hash && !deferHash) hash = await ctx.render.hashFile(dest, onBytesRead, signal);
     signal.throwIfAborted();
     let fingerprintStamp: MediaAsset["fingerprintStamp"];
-    if (source.type === "path" && source.hash) {
+    // A verified transfer can later supply previews and imports when Movies is unavailable.
+    if ((source.type === "path" || (source.type === "upload" && opts.saveTransferredVideo)) && source.hash) {
       const st = await stat(dest);
       fingerprintStamp = { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs };
     }
