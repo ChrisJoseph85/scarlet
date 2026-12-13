@@ -207,6 +207,7 @@ export function createTask(
     createdBy: Author;
     state?: Task["state"];
     resumeRootId?: string;
+    reconnects?: number;
     resumesAfterProjectStop?: boolean;
     stagedCutRevision?: boolean;
     cutConflict?: Task["cutConflict"];
@@ -233,6 +234,7 @@ export function createTask(
     serviceTier: input.serviceTier,
     instruction: input.instruction,
     resumeRootId: input.resumeRootId,
+    reconnects: input.reconnects,
     resumesAfterProjectStop: input.resumesAfterProjectStop,
     stagedCutRevision: input.stagedCutRevision ?? (selected && selected.projectId === input.projectId
       ? stagesCut(input.kind, selected) : undefined),

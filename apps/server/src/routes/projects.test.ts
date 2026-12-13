@@ -12,6 +12,7 @@ import { taskPrompt } from "../services/taskPrompts.js";
 import { storeVersion } from "../services/timeline.js";
 import { sourcePreviews } from "../services/sourcePreviews.js";
 import { recoverTasks } from "../services/taskRecovery.js";
+import { transcribeForDialogue } from "../services/transcription.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -365,6 +366,61 @@ it("removes a request from the queue without stopping an edit that has already s
   expect((await remove(queued)).status).toBe(200);
   expect(ctx.repos.tasks.get(queued.id)?.state).toBe("cancelled");
   expect(ctx.repos.projects.get(project.id)?.editingPaused).toBe(false);
+});
+
+it.each(["manual retry", "a provider change"])("backs off across automatic transcription attempts, then waits for %s", async recovery => {
+  const { ctx } = workspace;
+  const cloud = vi.spyOn(OpenAIProvider.prototype, "transcribe").mockRejectedValue(new Error("fetch failed"));
+  const media = ctx.repos.projects.putMedia(project.id, { id: "voice", name: "Voice", path: "voice.wav", kind: "audio", duration: 60 }, "ready");
+  const latest = () => ctx.repos.tasks.select("kind = 'transcribe'", [], "created_at, rowid").at(-1)!;
+  const finish = async () => { while (ctx.pending.size) await Promise.allSettled([...ctx.pending]); };
+  const retry = () => api("POST", "/media/voice/transcribe", {});
+  const prepare = () => api("POST", `/projects/${project.id}/media/voice/prepare`, { kind: "transcript" });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    await retry();
+    await finish();
+    for (const [i, wait] of [10_000, 30_000, 90_000].entries()) {
+      expect(latest()).toMatchObject({ state: "failed", interrupted: true, reconnects: i + 1 });
+      expect(Date.parse(latest().retryAfter!) - Date.parse(latest().finishedAt!)).toBe(wait);
+      const previous = latest().id;
+      expect(transcribeForDialogue(ctx, project.id, media)?.id).toBe(previous);
+      const waiting = await prepare();
+      expect(waiting.status).toBe(409);
+      expect((await waiting.json()).error.message).toMatch(/retrying|reconnect/i);
+      expect(latest().id).toBe(previous);
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      recoverTasks(ctx);
+      expect(cloud).toHaveBeenCalledTimes(i + 1);
+      await vi.advanceTimersByTimeAsync(26);
+      await finish();
+    }
+    expect(cloud).toHaveBeenCalledTimes(4);
+    expect(latest().state).toBe("failed");
+    expect(latest().interrupted).toBeFalsy();
+    expect(latest().retryAfter).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(600_000);
+    recoverTasks(ctx);
+    expect(cloud).toHaveBeenCalledTimes(4);
+    const failed = await prepare();
+    expect(failed.status).toBe(409);
+    expect((await failed.json()).error.message).toMatch(/Retry.*Media/);
+    expect(transcribeForDialogue(ctx, project.id, media)).toBeNull();
+    expect(ctx.repos.tasks.count("kind = 'transcribe'")).toBe(4);
+    cloud.mockResolvedValue({ segments: [] });
+    if (recovery === "manual retry") await retry();
+    else {
+      ctx.repos.settings.update({ transcription: { provider: "whispercpp" } });
+      ctx.repos.settings.update({ transcription: { provider: "openai" } });
+      expect((await prepare()).status).toBe(202);
+    }
+    await finish();
+    expect(cloud).toHaveBeenCalledTimes(5);
+    expect(latest().state).toBe("done");
+    expect(latest().reconnects).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("starts a transcription the pause cut off again as soon as media processing resumes", async () => {

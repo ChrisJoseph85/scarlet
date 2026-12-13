@@ -136,6 +136,8 @@ export function transcribeForDialogue(ctx: Ctx, projectId: string, media: MediaA
   if (!provider) return null;
   const { task, done } = startWithProvider(ctx, projectId, media, provider, provider.name, undefined, "interrupt", "missing");
   ctx.track(done.catch(() => null), projectId);
+  // A pending reconnect can still satisfy an edit that wants to wait for the transcript.
+  if (task.state === "failed" && task.interrupted && task.retryAfter) return task;
   return task.state === "failed" || task.state === "cancelled" ? null : task;
 }
 
@@ -171,6 +173,14 @@ function claimTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, prov
     const latest = latestTranscription(ctx, projectId, asset.id);
     if (inherit?.interrupted && latest && latest.id !== inherit.interrupted.id) return { task: latest, started: false };
     if (resume === "missing" && latest?.state === "done" && hasTranscript(ctx, asset.id)) return { task: latest, started: false };
+    // Background reads and alignment recovery share the scheduled retry. Neither may
+    // skip the wait or give the same failed recording another full set of attempts.
+    if (latest?.state === "failed") {
+      if (latest.interrupted && latest.retryAfter && Date.parse(latest.retryAfter) > Date.now()) return { task: latest, started: false };
+      if (resume === "missing" && latest.transcriptionRetryRevision !== undefined &&
+          latest.context.transcribedWith === provider?.name && latest.context.localModel === provider?.localModel &&
+          latest.transcriptionRetryRevision === ctx.repos.settings.transcriptionPolicy().revision) return { task: latest, started: false };
+    }
     // A dialogue pass can ask for the same missing transcript several times. Only Media's explicit
     // Retry may send a recording again after an ambiguous charge or switch its billing workspace.
     if (provider?.name === "elevenlabs" && latest?.context.transcribedWith === "elevenlabs" &&
@@ -210,7 +220,7 @@ function claimTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, prov
       ...(provider?.name === "elevenlabs" && { transcriptionWorkspace: provider.workspaceRevision,
         elevenLabsUploadStarted: inherit?.interrupted?.context.elevenLabsUploadStarted }) },
     createdBy: { type: "scarlet", name: "Scarlet" }, state: "running",
-    ...(inherit?.interrupted?.reconnects ? { reconnects: inherit.interrupted.reconnects } : {}),
+    reconnects: inherit?.interrupted?.reconnects,
   });
   ctx.db.prepare("UPDATE tasks SET worker_pid = ?, worker_seen_at = ? WHERE id = ?").run(process.pid, now(), task.id);
   claimTranscriptionWork(ctx, asset.id, task, inherit);
@@ -597,10 +607,10 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     const reason = taskFailureReason({ kind: "transcribe", error: message });
     const drops = task.reconnects ?? 0;
     // ElevenLabs can accept and bill the full recording even when Scarlet never receives the response.
-    const retryWait = provider.name !== "elevenlabs" && !interrupted.aborted && !ctx.repos.settings.transcriptionSignal.aborted
-      && (reason === "network" || reason === "provider_error")
-      ? TRANSCRIBE_RETRY_MS[drops]
-      : undefined;
+    // Reading the policy can discover a change by a peer. Check this attempt's signal, not its replacement.
+    const revision = ctx.repos.settings.transcriptionPolicy().revision;
+    const dropped = provider.name !== "elevenlabs" && !signal.aborted && (reason === "network" || reason === "provider_error");
+    const retryWait = dropped ? TRANSCRIBE_RETRY_MS[drops] : undefined;
     const interruption = interrupted.aborted ? transcriptionInterruption(ctx, currentTask) : undefined;
     const recoverable = !!interruption?.interrupted || retryWait !== undefined;
     if (running) {
@@ -612,8 +622,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
           : e instanceof FfmpegError
             ? e.stderr || undefined
             : undefined;
-      const crashRevision = provider.name === "whispercpp" && !recoverable && localWorkerCrash(e)
-        ? ctx.repos.settings.transcriptionPolicy().revision : undefined;
+      const crashed = provider.name === "whispercpp" && !recoverable && !signal.aborted && localWorkerCrash(e);
       const retryAfter = retryWait !== undefined ? new Date(Date.now() + retryWait).toISOString() : undefined;
       if (retryAfter) {
         ctx.log(`[transcribe] ${asset.id} hit a temporary ${reason} error; resuming in ${retryWait! / 1000} s (${drops + 1} of ${TRANSCRIBE_RETRY_MS.length})`);
@@ -622,8 +631,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
         ...currentTask,
         state: "failed",
         interrupted: recoverable || undefined,
-        // Reading the policy can discover a change by a peer. Never attach the old crash to the new settings.
-        ...(!signal.aborted && crashRevision !== undefined && { transcriptionCrashRevision: crashRevision }),
+        ...(crashed && { transcriptionCrashRevision: revision }),
+        ...(dropped && !retryAfter && { transcriptionRetryRevision: revision }),
         ...(retryAfter && { connectionLost: true, reconnects: drops + 1, retryAfter }),
         error: interruption?.error ?? message,
         ...(!interrupted.aborted && e instanceof ElevenLabsAuthorizationError && e.browserSignIn && { errorCode: ELEVENLABS_SIGN_IN_REQUIRED }),

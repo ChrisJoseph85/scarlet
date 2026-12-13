@@ -607,6 +607,8 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   let retry = createTask(ctx, {
     ...task, ...run, state: "queued", instruction: recoveryInstruction(ctx, task, resumeRootId), resumeRootId,
     resumesAfterProjectStop: afterProjectStop || undefined, wordsRead: true,
+    // Only the editor's own Retry or Resume starts the connection retry budget afresh.
+    reconnects: byEditor ? undefined : task.reconnects,
     context: { ...task.context, threadId: task.context.threadId ?? id, message: task.context.message ?? task.instruction },
   });
   // The pass's closing words, and what its repeat check last measured, go on with the run however it stopped: a quit
@@ -615,12 +617,9 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   // Scarlet's own resume after a quit or a pause keeps them, and an engine that starts finishes a check left waiting in
   // line that way (`settleClosingChecks`).
   const audit = task.repeatAudit && (byEditor ? { ...task.repeatAudit, returns: 0, totalReturns: undefined, queuedAt: undefined, failed: undefined } : task.repeatAudit);
-  // Scarlet's own resume keeps count of the tries made by itself after a dropped connection, so a quit between them
-  // doesn't start them over. The editor's own Retry or Resume does.
-  const reconnects = byEditor ? undefined : task.reconnects;
   // A request the editor started ahead of their calls was at work: it isn't put behind those calls again.
-  if (task.startsBeforeCalls || audit || task.reply || reconnects) {
-    retry = saveTask(ctx, { ...retry, startsBeforeCalls: task.startsBeforeCalls, repeatAudit: audit, reply: task.reply, reconnects });
+  if (task.startsBeforeCalls || audit || task.reply) {
+    retry = saveTask(ctx, { ...retry, startsBeforeCalls: task.startsBeforeCalls, repeatAudit: audit, reply: task.reply });
   }
   const proposal = task.kind === "revise" && task.context.changeId && ctx.repos.changes.get(task.context.changeId);
   // The revision begins again on the proposal it names while that one stands. A pass a later revision has replaced stays

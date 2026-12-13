@@ -86,12 +86,12 @@ function match(rules: readonly Rule[], text: string): FailureReason | undefined 
 }
 
 /** For a task that ended `failed`. Reads underlying helper details too, where the editor-facing sentence says less. */
-export function taskFailureReason(task: Pick<Task, "kind" | "error" | "interrupted" | "lostWorker">, errorDetail?: string): FailureReason {
+export function taskFailureReason(task: Pick<Task, "kind" | "error" | "interrupted" | "lostWorker" | "connectionLost">, errorDetail?: string): FailureReason {
   const error = [task.error?.trim(), errorDetail?.trim()].filter(Boolean).join("\n");
   const early = match([HOST_STOPPED, OUT_OF_DISK], error);
   if (early) return early;
   // The host or the engine stopped the run: a quit, a pause, or a worker that went missing while Scarlet stayed open.
-  if (task.interrupted) return task.lostWorker ? "crashed" : "interrupted";
+  if (task.interrupted && !task.connectionLost) return task.lostWorker ? "crashed" : "interrupted";
   if (task.kind === "area_check" && task.error === MISSING_AREA_RESULT) return "check_incomplete";
   if (task.kind === "transcribe") return match([...TRANSCRIPTION, ...LAST], error) ?? (/interrupted/i.test(error) ? "interrupted" : "other");
   return modelAccessFailure(error) ?? match([...AGENT, ...LAST], error) ?? (/interrupted/i.test(error) ? "interrupted" : "other");

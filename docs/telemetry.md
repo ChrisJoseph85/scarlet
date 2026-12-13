@@ -66,6 +66,8 @@ Every event also carries its capture time, a random UUID for delivery deduplicat
 | `network` | A connection, DNS or TLS failure, including a stalled or interrupted model download |
 | `other` | Anything else |
 
+A dropped connection during transcription counts as a failed attempt even when Scarlet schedules a retry. It reports `network` or `provider_error` with `interrupted: true` while a retry is pending. Pausing, quitting and deleting a project still count as cancellations.
+
 `render.finished` uses the categories that apply to an export: `out_of_disk`, `interrupted`, `media_unreadable`, `file_access`, `ffmpeg_error`, `crashed` and `other`.
 
 `export.finished` is sent alongside `render.finished` and the `timeline.export_*` names of `feature.used`, which stay as they were. `firstExport` is `true` for the first export this installation reports and `false` after it. The engine then writes an empty `telemetry-exported` file next to `telemetry-id`. An export the library finished before that file existed, by an earlier release or while reports were off, also makes later exports not the first. Exports made by Scarlet's agents count too.

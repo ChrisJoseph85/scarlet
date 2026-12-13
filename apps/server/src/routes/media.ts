@@ -504,6 +504,10 @@ export function mediaRoutes(ctx: Ctx) {
     if ((task.state === "failed" || task.state === "cancelled") && task.context.transcribedWith === "elevenlabs") {
       throw conflict("transcription_unavailable", "ElevenLabs transcription stopped. Choose Retry in Media to send this recording again.");
     }
+    if (task.state === "failed" && task.interrupted && task.retryAfter) throw conflict("transcription_unavailable",
+      "Scarlet is reconnecting and will retry this transcription automatically.");
+    if (task.state === "failed" && task.transcriptionRetryRevision !== undefined) throw conflict("transcription_unavailable",
+      "Scarlet couldn’t reconnect to finish this transcription. Choose Retry in Media to try again.");
     if (task.state === "failed" && task.transcriptionCrashRevision !== undefined) throw conflict("transcription_unavailable",
       "Local transcription stopped unexpectedly. Choose Retry in Media to try this recording again.");
     if (task.state === "failed" && task.interrupted) throw conflict("transcription_unavailable",

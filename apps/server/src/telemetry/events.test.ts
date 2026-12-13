@@ -55,6 +55,15 @@ describe("task.finished", () => {
     expect(record.mock.calls[1]![1]).toMatchObject({ state: "failed", interrupted: true, failureReason: "timeout" });
   });
 
+  it("distinguishes a scheduled transcription retry from a pause without sending the error text", () => {
+    const { ctx, record } = recorder();
+    recordTaskFinished(ctx, task({
+      kind: "transcribe", agent: "api", interrupted: true, connectionLost: true, error: "fetch failed: private endpoint",
+    }));
+    expect(record.mock.calls[0]![1]).toMatchObject({ state: "failed", interrupted: true, failureReason: "network" });
+    expect(JSON.stringify(record.mock.calls)).not.toContain("private endpoint");
+  });
+
   it("measures transcription duration from active work start and omits duration if ended while queued", () => {
     const { ctx, record } = recorder();
     // Waited 1 hour in the audio queue, ran for 25 s.

@@ -351,6 +351,8 @@ export const Task = z.object({
   }).optional(),
   /** A local transcription crashed with these settings. Reading its status must not start it again. */
   transcriptionCrashRevision: z.number().int().nonnegative().optional(),
+  /** Automatic transcription retries ran out under these settings. A status read is not a new request. */
+  transcriptionRetryRevision: z.number().int().nonnegative().optional(),
   /** The worker stopped before finishing, possibly after saving changes. */
   interrupted: z.boolean().optional(),
   /** The run's worker went missing while Scarlet stayed open. A quit doesn't count: only these limit how often a run carries on by itself. */
