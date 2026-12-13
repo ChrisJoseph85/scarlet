@@ -1,0 +1,144 @@
+name: ARM64 engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (major.minor.patch). Leave empty to derive from commit history."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  arm64-engine:
+    name: Linux aarch64 engine (Blacksmith)
+    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+    timeout-minutes: 45
+    env:
+      TARGET: aarch64-unknown-linux-gnu
+      RELEASE_VERSION: ${{ inputs.version }}
+      SCARLET_RELEASE_CHANNEL: stable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Installs after the version stamp below.
+      - uses: ./.github/actions/setup
+        with:
+          node-version: 24
+          install: false
+
+      - name: Install native build tools
+        run: |
+          .github/scripts/apt-install.sh \
+            build-essential cmake patchelf pkg-config libssl-dev
+
+      - name: Stamp the shared release version before building
+        id: version
+        run: |
+          node apps/desktop/scripts/release-version.mjs check
+          version=${RELEASE_VERSION:-$(node apps/desktop/scripts/release-version.mjs for-commit)}
+          node apps/desktop/scripts/release-version.mjs set "$version" --tag "v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore whisper-cli built by this recipe
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/whisper-cli-${{ env.TARGET }}*
+            apps/desktop/src-tauri/binaries/whisper-cpu
+          key: whisper-cli-${{ env.TARGET }}-ubuntu-24.04-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs', 'apps/desktop/scripts/whisper-serve.h') }}
+
+      - name: Build packages
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r build
+
+      - name: Build the engine sidecar (Node SEA)
+        run: pnpm --filter @scarlet/server build:sea -- --out "$PWD/apps/desktop/src-tauri/binaries/scarlet-engine-$TARGET"
+
+      - name: Build bundled whisper.cpp runtime
+        run: node apps/desktop/scripts/build-whisper.mjs
+
+      - name: Build the linking helper
+        uses: ./.github/actions/build-net
+        with:
+          target: ${{ env.TARGET }}
+
+      - name: Verify and package aarch64 engine bundle
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          uname -m
+          [[ "$(uname -m)" == "aarch64" ]]
+
+          bin="apps/desktop/src-tauri/binaries"
+          bundle_name="scarlet-engine-${VERSION}-${TARGET}"
+          stage="$RUNNER_TEMP/$bundle_name"
+          archive="$RUNNER_TEMP/${bundle_name}.tar.gz"
+          rm -rf "$stage" "$archive"
+          mkdir -p "$stage/whisper-cpu" "$stage/licenses/runtime"
+
+          install -m 0755 "$bin/scarlet-engine-$TARGET" "$stage/scarlet-engine"
+          install -m 0755 "$bin/whisper-cli-$TARGET" "$stage/whisper-cli"
+          install -m 0755 "$bin/whisper-cpu/whisper-cli-arm64" "$stage/whisper-cpu/whisper-cli"
+          install -m 0755 "$bin/scarlet-net-$TARGET" "$stage/scarlet-net"
+
+          cp -R "$bin/speaker-runtime" "$stage/speaker-runtime"
+          cp -R "$bin/uhm-runtime" "$stage/uhm-runtime"
+          cp -R skills "$stage/skills"
+          cp -R samples "$stage/samples"
+
+          cp -R apps/desktop/src-tauri/licenses/. "$stage/licenses/"
+          cp LICENSE "$stage/licenses/scarlet.txt"
+          cp "$bin/scarlet-net-notices.txt" "$stage/licenses/runtime/scarlet-net.txt"
+          for notice in whisper-audio-dependencies.txt sherpa-dependencies.txt rnnoise-models.txt; do
+            cp "apps/desktop/scripts/runtime-notice-sources/$notice" "$stage/licenses/runtime/$notice"
+          done
+          cp "apps/desktop/scripts/runtime-notice-sources/onnxruntime-1.28.2-third-party.txt" \
+            "$stage/licenses/runtime/speaker-onnxruntime-1.28.2-third-party.txt"
+          node_bin_dir=$(dirname "$(command -v node)")
+          for candidate in "$node_bin_dir/LICENSE" "$node_bin_dir/../LICENSE"; do
+            if [[ -f "$candidate" ]]; then
+              cp "$candidate" "$stage/licenses/runtime/node.txt"
+              break
+            fi
+          done
+
+          for exe in "$stage/scarlet-engine" "$stage/whisper-cli" "$stage/whisper-cpu/whisper-cli" "$stage/scarlet-net"; do
+            test -s "$exe" && test -x "$exe"
+            readelf -h "$exe" | grep -Eq 'Machine:\s+AArch64'
+          done
+          test -s "$stage/speaker-runtime/sherpa-onnx.node"
+          readelf -h "$stage/speaker-runtime/sherpa-onnx.node" | grep -Eq 'Machine:\s+AArch64'
+          test -s "$stage/uhm-runtime/dist/runtime.cjs"
+          shopt -s nullglob
+          uhm_nodes=("$stage"/uhm-runtime/bin/napi-v6/linux/arm64/*.node)
+          [[ ${#uhm_nodes[@]} -gt 0 ]]
+          for node_addon in "${uhm_nodes[@]}"; do
+            test -s "$node_addon"
+            readelf -h "$node_addon" | grep -Eq 'Machine:\s+AArch64'
+          done
+
+          "$stage/whisper-cli" --help >/dev/null
+          node -e 'if (!require(process.argv[1]).createOfflineSpeakerDiarization) process.exit(1)' "$stage/speaker-runtime/sherpa-onnx.node"
+          node -e 'if (!require(process.argv[1]).InferenceSession) process.exit(1)' "$stage/uhm-runtime/dist/runtime.cjs"
+          node apps/desktop/scripts/smoke-engine-startup.mjs "$stage/scarlet-engine"
+
+          tar -C "$RUNNER_TEMP" -czf "$archive" "$bundle_name"
+          ls -lh "$archive"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Upload aarch64 engine bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scarlet-engine-${{ env.TARGET }}
+          path: ${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+          overwrite: true
