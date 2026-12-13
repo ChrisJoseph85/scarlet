@@ -85,6 +85,8 @@ interface RenderJob {
   fullPreview: boolean;
   /** Avoid restarting an interrupted encoder on the small rebound from stopping it. */
   waitForMemory?: boolean;
+  /** Keep this export to one encoder after parallel work exhausted the computer's memory. */
+  serialAfterPressure?: boolean;
   /** A background preview interrupted by playback rests briefly before trying again. */
   restartDelay?: number;
   rest?: { timer?: AbortController };
@@ -1215,7 +1217,10 @@ export class RenderQueue {
                   const reason = ac.signal.reason === yieldForDisk ? "low_disk" : ac.signal.reason === yieldForMemory ? "low_memory" : "higher_priority";
                   this.ctx.log(`[render] requeued render=${logId(id)} project=${logId(projectId)} reason=${reason}`);
                   this.ctx.bus.publish({ type: "render.updated", projectId: queued.projectId, render: queued });
-                  if (ac.signal.reason === yieldForMemory) job.waitForMemory = true;
+                  if (ac.signal.reason === yieldForMemory) {
+                    job.waitForMemory = true;
+                    if (isVideoExport(queued) || queued.export) job.serialAfterPressure = true;
+                  }
                   if (this.priority(job) === Priority.FullCache) {
                     job.restartDelay = Math.min(1_600, job.restartDelay ? job.restartDelay * 2 : 200);
                     job.rest = {};
@@ -1345,7 +1350,9 @@ export class RenderQueue {
         const fullPreview = isFullPreview(render);
         // As many encoders as the computer runs with memory to spare: `acquirePictureBatch` keeps them to what it has room
         // for now. Sized to a moment when memory was short, the render kept one or two for its whole length.
-        const most = renderConcurrency(this.ctx.settings());
+        // Freeing the encoders can look like a full recovery on the next sample. Starting all of them
+        // again can exhaust memory before even one section makes it into the cache.
+        const most = job.serialAfterPressure ? 1 : renderConcurrency(this.ctx.settings());
         const fullConcurrency = fullPreview && !render.export ? Math.min(most, BACKGROUND_SLOTS) : most;
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
           ...opts, ...custom, concurrency: fullConcurrency,

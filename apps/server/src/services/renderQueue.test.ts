@@ -2773,6 +2773,35 @@ function wholeVideoRenders(ctx: ScarletApp["ctx"], batches = 6) {
 }
 const turns = async (count = 5) => { for (let i = 0; i < count; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
 
+it.each(["full", "export"] as const)("finishes the %s render when parallel encoders exhaust memory", async kind => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  const { encoding, finishAll } = wholeVideoRenders(ctx);
+  // Stopping both encoders frees enough memory to admit both on the next sample, repeating the stall.
+  let available = 3;
+  vi.mocked(machine.effectiveRenderLimits).mockImplementation(settings => renderLimitsForHost(settings, {
+    system: "darwin", cores: 8, memory: 8 * 1024 ** 3, available: available * 1024 ** 3, compressorRatio: 0,
+  }));
+  const sample = () => {
+    available = encoding.size > 1 ? 0.9 : 3;
+    ctx.renders.onMemoryChange();
+  };
+  const destination = { name: "Film.mp4", ticket: 3 };
+  const job = ctx.renders.request({ ...section(), kind, range: null }, crypto.randomUUID(), destination);
+  try {
+    await vi.waitFor(() => expect(encoding.size).toBe(2));
+    sample();
+    await vi.waitFor(() => expect(ctx.repos.renders.get(job.id)?.state).toBe("queued"));
+    sample();
+    await vi.waitFor(() => expect(encoding.size).toBeGreaterThan(0));
+    expect(encoding.size).toBe(1);
+    sample();
+    expect(ctx.repos.renders.get(job.id)?.state).toBe("running");
+  } finally { await finishAll(); }
+  expect(ctx.repos.renders.get(job.id)).toMatchObject({ state: "done", export: destination });
+  expect(ctx.settings().render.concurrency).toBe(2);
+});
+
 it.each([1, 2])("lets Play borrow the next export encoder without exceeding the chosen limit of %i", async concurrency => {
   const { ctx } = workspace;
   ctx.repos.settings.update({ render: { concurrency, concurrencyChosen: true } });
