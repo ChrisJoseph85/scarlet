@@ -351,6 +351,37 @@ const jobs = (row: Element) => ({
   actions: [...row.querySelectorAll(".media-jobs button, .media-jobs a")].map(action => action.textContent),
 });
 
+it("names the linked host and retries a missing picture once when memory recovers", async () => {
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("11111111-1111-4111-8111-111111111111");
+  vi.spyOn(linkedDevices, "cachedComputer").mockReturnValue({ name: "MacBook Pro" });
+  const video = fixtureVideo({ id: "cam" });
+  const task: Task = { ...buildDb().tasks[0]!, kind: "transcribe", state: "running", context: { mediaId: video.id },
+    progress: { stage: "queued", fraction: 0, blockedBy: "memory" } };
+  await showMedia({ media: [video], tasks: [task] }, async container => {
+    const picture = () => container.querySelector("img.media-thumb");
+    const banner = () => container.querySelector(".resource-warning")?.textContent;
+    const report = (resources?: ProjectData["resources"]) => act(async () =>
+      useProjectStore.setState(s => ({ current: { ...s.current!, resources } })));
+    const disk = { level: "low" as const, freeBytes: 8 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 };
+    await report({ memory: "critical", disk });
+    expect(banner()).toContain("Low disk space and memory on MacBook Pro");
+    expect(banner()).toContain("Close unused apps");
+    expect(banner()).toContain("Transcription will resume automatically.");
+    await act(async () => { picture()!.dispatchEvent(new Event("error")); });
+    expect(picture()).toBeNull();
+    await report({ memory: "low" });
+    expect(picture()).toBeNull();
+    await report({ disk });
+    expect(picture()).not.toBeNull();
+    expect(banner()).toContain("Free up space on the library drive to avoid delays.");
+    expect(banner()).not.toContain("memory");
+    await act(async () => { picture()!.dispatchEvent(new Event("error")); });
+    await report();
+    expect(picture()).toBeNull();
+    expect(banner()).toBeUndefined();
+  });
+});
+
 it("hides Pause in the library toolbar until media processing is working or paused", async () => {
   const button = (container: HTMLElement) => container.querySelector<HTMLButtonElement>('button[title$=" media processing"]');
   // Empty library: nothing is working yet, so Pause is absent.

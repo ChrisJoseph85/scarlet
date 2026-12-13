@@ -11,6 +11,7 @@ import type { MediaClip, Timeline, Transcript } from "@scarlet/timeline";
 import { applyOps, clipEnd, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
 import { createScarletMcpServer, SCARLET_TOOL_NAMES } from "./server.js";
 import * as dialogueJoin from "./dialogue-join.js";
+import * as toolResult from "./tool-result.js";
 import { describeError, toolRefusal } from "./tool-result.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { makeState, startMockServer, type MockServer } from "./mock-server.js";
@@ -1993,6 +1994,44 @@ describe("transcript tools", () => {
     } finally {
       delete mock.state.transcripts.m2;
       mock.state.extra = undefined;
+    }
+  });
+
+  it.each(["transcript_get", "dialogue_scan"])("reports a resource hold in %s only while it lasts", async name => {
+    const editor = await connect("task_wait");
+    const extra = mock.state.extra;
+    let blockedBy: "memory" | undefined = "memory";
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    // Expire only the tool's wait. The underlying job stays alive across both reads.
+    const timer = vi.spyOn(toolResult, "raceTimeout").mockImplementation(async (work, _ms, fallback) => fallback === "pending" ? fallback : work);
+    mock.state.extra = async (req, res) => {
+      if (req.path.endsWith("/media/m2/prepare")) res.end(JSON.stringify({ state: "processing", taskId: "tr-job" }));
+      else if (req.path.endsWith("/dialogue-detections")) {
+        await pending;
+        res.end(JSON.stringify({ segments: [], acoustic: [] }));
+      } else if (req.path.endsWith("/tasks/tr-job")) {
+        if (req.query.has("wait")) await pending;
+        res.end(JSON.stringify({ task: { state: req.query.has("wait") ? "done" : "running", progress: { stage: "queued", fraction: 0, blockedBy } } }));
+      } else return false;
+      return true;
+    };
+    const read = async () => textOf(await editor.callTool({ name, arguments: { mediaId: "m2" } }));
+    try {
+      const held = await read();
+      expect(held).toMatch(/waiting for .*memory.*resume automatically.*do not poll or retry/i);
+      expect(held).not.toMatch(/call this tool again|collect this same window|no editor action/i);
+      blockedBy = undefined;
+      expect(await read()).toBe(name === "transcript_get"
+        ? "Scarlet is preparing the transcript for m2 (waiting its turn behind other audio work). Continue other work, then call this tool again to collect the result. No editor action is needed."
+        : "Dialogue analysis is still running. It takes turns with this recording's transcript, which is waiting its turn behind other audio work. Collect this same window at 0 seconds after reviewing the available material.");
+      finish();
+      await expect.poll(() => mock.state.events.filter(e => e.data?.kind === "media_wait").map(e => !!e.data?.done)).toEqual([false, true]);
+    } finally {
+      timer.mockRestore();
+      finish();
+      mock.state.extra = extra;
+      await editor.close();
     }
   });
 

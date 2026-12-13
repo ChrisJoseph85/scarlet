@@ -196,6 +196,9 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
       if (ready === "pending") {
         waitingOn("dialogue", mediaId, job);
         const transcript = await transcriptState(mediaId);
+        if (transcript && !transcript.ready && transcript.blocked) {
+          throw new MediaPreparing(`Dialogue analysis is still running. The transcript for ${asset.name} is ${transcript.note}.`);
+        }
         const behind = transcript && !transcript.ready ? ` It takes turns with this recording's transcript, which is ${transcript.note}.` : "";
         throw new MediaPreparing(`Dialogue analysis is still running.${behind} Collect this same window at ${from} seconds after reviewing the available material.`);
       }

@@ -341,6 +341,8 @@ export const Task = z.object({
   /** A running transcription: waiting its turn behind other audio work, or how much is done. */
   progress: z.object({
     stage: z.enum(["queued", "transcribing", "aligning"]),
+    /** The current stage is waiting for the computer to have room to continue. */
+    blockedBy: z.enum(["disk", "memory"]).optional(),
     fraction: z.number().min(0).max(1),
     remainingSeconds: z.number().nonnegative().optional(),
     /**

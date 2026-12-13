@@ -7,7 +7,9 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocket, type WebSocketServer } from "ws";
 import { createProject, type Project } from "@scarlet/timeline";
-import type { WsEvent } from "@scarlet/shared";
+import { WsEvent } from "@scarlet/shared";
+import * as machine from "./services/machine.js";
+import * as storage from "./services/storage.js";
 import { PEER_HEADER } from "./devices/origin.js";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken, editorToken } from "./auth.js";
@@ -28,6 +30,9 @@ const open: Array<WebSocket | Socket> = [];
 beforeEach(async () => {
   // The heartbeat runs on an interval. Only intervals are faked: sockets keep real time.
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  // Every test starts with a healthy host, independent of how busy the test runner is.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  vi.spyOn(storage, "libraryDisk").mockResolvedValue({ freeBytes: 16 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: false });
   directory = mkdtempSync(join(tmpdir(), "scarlet-ws-test-"));
   // Each test reads its own engine's log: a client closed in teardown is logged a moment later.
   const said: string[] = lines = [];
@@ -45,6 +50,7 @@ afterEach(async () => {
   await new Promise(resolve => server.close(resolve));
   vi.useRealTimers();
   await workspace.ctx.close();
+  vi.restoreAllMocks();
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -149,6 +155,7 @@ it("follows a project that exists and says when one doesn't", async () => {
   await settled();
   expect(events()).toEqual([
     { type: "media.speakerProgress", projectId: project.id, active: {} },
+    { type: "project.resources", projectId: project.id, resources: {} },
     { type: "project.subscribed", projectId: project.id, found: true },
     { type: "error", message: "no project prj_missing" },
     { type: "project.subscribed", projectId: "prj_missing", found: false },
@@ -156,6 +163,44 @@ it("follows a project that exists and says when one doesn't", async () => {
   expect(ws().slice(1)).toEqual([`[ws] a client follows ${project.id}`, "[ws] a client asked to follow an unknown project, prj_missing",
     // Said once a minute each, so a window and engine that disagree on a message can be seen.
     "[ws] ignored a client message that isn’t JSON", "[ws] ignored a client message the engine doesn’t understand: type=subscribe"]);
+});
+
+it("shares one resource reading with local and linked subscribers and clears it after recovery", async () => {
+  const { ctx } = workspace;
+  const other = await client(), local = await client(), peer = await client(undefined, { [PEER_HEADER]: "1" });
+  const second = ctx.repos.projects.insert(createProject("Linked"));
+  const pressure = (c: typeof local) => c.events().filter(event => event.type === "project.resources");
+  const event = (id: string, resources: object) => ({ type: "project.resources", projectId: id, resources });
+  const disk = { freeBytes: 2 * 1024 ** 3, criticalBytes: storage.CRITICAL_DISK_BYTES, level: "critical" };
+  const sample = vi.mocked(storage.libraryDisk).mockResolvedValue({ freeBytes: disk.freeBytes, totalBytes: 32 * 1024 ** 3, low: true });
+  const cleanup = vi.spyOn(storage, "relieveDiskSpaceIfLow");
+  while (ctx.pending.size) await Promise.allSettled(ctx.pending);
+  sample.mockClear();
+  local.say({ type: "subscribe", projectId: project.id });
+  await local.settled();
+  await vi.waitFor(() => expect(pressure(local).at(-1)).toEqual(event(project.id, { disk })));
+  peer.say({ type: "subscribe", projectId: second.id });
+  await peer.settled();
+  expect(pressure(peer)).toEqual([event(second.id, { disk })]);
+  expect(WsEvent.parse(pressure(peer)[0])).toEqual(event(second.id, { disk }));
+  expect(sample).toHaveBeenCalledOnce();
+  expect(cleanup).not.toHaveBeenCalled();
+
+  local.say({ type: "unsubscribe", projectId: project.id });
+  await local.settled();
+  const seen = pressure(local);
+  sample.mockResolvedValue({ freeBytes: 12 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: false });
+  ctx.renders.onMemoryChange();
+  while (ctx.pending.size) await Promise.allSettled(ctx.pending);
+  await Promise.all([local.settled(), peer.settled(), other.settled()]);
+  expect(pressure(peer)).toEqual([event(second.id, { disk }), event(second.id, {})]);
+  expect(pressure(other)).toEqual([]);
+  expect(pressure(local)).toEqual(seen);
+  peer.socket.close();
+  await vi.waitFor(() => expect(ctx.bus.listenerCount("resources.changed")).toBe(0));
+  sample.mockClear();
+  ctx.renders.onMemoryChange();
+  expect(sample).not.toHaveBeenCalled();
 });
 
 it("sends a project's events to the clients following it, and everything else to all", async () => {
@@ -173,7 +218,7 @@ it("sends a project's events to the clients following it, and everything else to
   ];
   for (const event of [scoped, elsewhere, ...everyone]) publish(event);
   await Promise.all([follower.settled(), other.settled()]);
-  expect(follower.events().slice(2)).toEqual([scoped, ...everyone]);
+  expect(follower.events().slice(3)).toEqual([scoped, ...everyone]);
   expect(other.events()).toEqual(everyone);
 
   follower.say({ type: "unsubscribe", projectId: project.id });
@@ -181,7 +226,7 @@ it("sends a project's events to the clients following it, and everything else to
   publish(scoped);
   publish({ type: "render.settings.updated" });
   await follower.settled();
-  expect(follower.events().slice(2 + 1 + everyone.length)).toEqual([{ type: "render.settings.updated" }]);
+  expect(follower.events().slice(3 + 1 + everyone.length)).toEqual([{ type: "render.settings.updated" }]);
 });
 
 it("keeps channel updates and private video links with the native editor", async () => {
@@ -197,8 +242,8 @@ it("keeps channel updates and private video links with the native editor", async
     type: "youtube.published", summary: "Uploaded to YouTube (unlisted)", data: { videoId: "private-id", studioUrl: "https://studio.test/private-id" } });
   ctx.bus.publish({ type: "render.settings.updated" });
   await Promise.all([host.settled(), editor.settled()]);
-  expect(editor.events().slice(2)).toEqual([connection, upload, { type: "activity.added", projectId: project.id, entry }, { type: "render.settings.updated" }]);
-  expect(host.events().slice(2)).toEqual([{ type: "render.settings.updated" }]);
+  expect(editor.events().slice(3)).toEqual([connection, upload, { type: "activity.added", projectId: project.id, entry }, { type: "render.settings.updated" }]);
+  expect(host.events().slice(3)).toEqual([{ type: "render.settings.updated" }]);
 
   const history = async (token: string) => (await workspace.app.request(`/api/projects/${project.id}/activity?type=youtube`, {
     headers: { Authorization: `Bearer ${token}` },

@@ -6,7 +6,7 @@ import { api, errorMessage } from "../../lib/client";
 import { PageCovered } from "../../lib/pageVisibility";
 import { readSettings, saveSettings } from "../../lib/settingsSaves";
 import { failureReason } from "../../lib/threads";
-import { isRunningTranscriptionTask, transcriptionPaused, transcriptionProgressLabel, transcriptionTasks } from "../../lib/transcriptionProgress";
+import { isRunningTranscriptionTask, transcriptionHold, transcriptionPaused, transcriptionProgressLabel, transcriptionTasks } from "../../lib/transcriptionProgress";
 import { isPreparingMedia } from "../../lib/upload";
 import { absTime } from "../../lib/format";
 import { useFloatingPosition } from "../../lib/uiHooks";
@@ -204,7 +204,8 @@ export function TranscriptLine({ asset, available, cloud, elevenLabsRecovery, qu
   if (running || starting) {
     const waiting = running?.progress?.stage === "queued";
     const progress = transcriptionProgressLabel(running?.progress);
-    const text = waiting ? "Waiting to transcribe" : progress ? "Transcribing" : "Transcribing…";
+    const hold = transcriptionHold(running?.progress);
+    const text = hold ?? (waiting ? "Waiting to transcribe" : progress ? "Transcribing" : "Transcribing…");
     const cancelling = Boolean(running && cancellingId === running.id);
     async function cancel() {
       if (!running || cancelling) return;
@@ -219,7 +220,7 @@ export function TranscriptLine({ asset, available, cloud, elevenLabsRecovery, qu
       }
     }
     return <MediaStatusLine name={name} status={{ text, tone: "busy" }}
-      watchProgress={!mediaPaused && !cancelling && running?.state !== "queued"}
+      watchProgress={!hold && !mediaPaused && !cancelling && running?.state !== "queued"}
       bar={waiting ? undefined : { progressKey: [running?.id, running?.progress?.stage].join("/"),
         label: `Transcribing ${name}`, fraction: running?.progress?.fraction, percent: progress }}>
       {running && <button type="button" className="media-cancel-x" disabled={cancelling}
@@ -285,7 +286,7 @@ export function RetranscribeCorner({ asset, available, cloud }: { asset: MediaAs
 export function TranscriptionStatus({ asset }: { asset: MediaAsset }) {
   const { running, latest, paused } = useTranscriptionRun(asset);
   const progress = transcriptionProgressLabel(running?.progress);
-  const text = running ? running.progress?.stage === "queued" ? "Waiting to transcribe" : progress ? `Transcribing ${progress}` : "Transcribing…"
+  const text = running ? transcriptionHold(running.progress) ?? (running.progress?.stage === "queued" ? "Waiting to transcribe" : progress ? `Transcribing ${progress}` : "Transcribing…")
     : isPreparingMedia(asset) ? "Adding"
     : paused ? "Transcription paused"
     : latest?.state === "failed" ? "Transcription stopped"

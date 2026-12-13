@@ -2,7 +2,7 @@ import type { Task, TaskEvent } from "@scarlet/shared";
 import type { Clip, MediaAsset, Project, Timeline } from "@scarlet/timeline";
 import { attachmentKind, attachmentUrl } from "../../lib/attachmentKinds";
 import { api } from "../../lib/client";
-import { inputMediaIds } from "../../lib/taskActivity";
+import { inputMediaIds, toolInput } from "../../lib/taskActivity";
 import { cutFrameUrl, timelineFrameUrl } from "../../components/review/thumbs";
 
 export interface WorkingThumbnailSource {
@@ -101,7 +101,7 @@ export function latestVisualMediaId(
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
     if (event.type === "tool") {
-      for (const id of inputMediaIds(event.data?.input)) {
+      for (const id of inputMediaIds(toolInput(event))) {
         const asset = byId.get(id);
         if (isVisualFootage(asset)) return asset.id;
       }

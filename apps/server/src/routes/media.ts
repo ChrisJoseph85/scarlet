@@ -441,7 +441,10 @@ export function mediaRoutes(ctx: Ctx) {
     if (!ids || c.req.query("transcriptions") !== "1") return c.json({ media });
     const transcriptions = Object.fromEntries(media.flatMap(item => {
       const task = latestTranscription(ctx, project.id, item.id);
-      return task ? [[item.id, { id: task.id, state: task.state, error: task.error }]] : [];
+      if (!task) return [];
+      // A short media_wait can expire before its first long poll returns.
+      const progress = task.state === "running" && task.progress?.blockedBy ? task.progress : undefined;
+      return [[item.id, { id: task.id, state: task.state, error: task.error, progress }]];
     }));
     return c.json({ media, transcriptions });
   });

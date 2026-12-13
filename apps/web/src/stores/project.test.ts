@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { archivedMixName, filterBranchReview, fullRenderContext, type Learning, type ProjectDetail, type TaskEvent } from "@scarlet/shared";
 import { lastStep, recordUndo, useUndoStore } from "../lib/undo";
 import { api } from "../lib/client";
+import * as client from "../lib/client";
 import { flushAppLog, startAppLog, stopAppLog } from "../lib/appLog";
 import { leaveProject, startRealtime } from "../lib/realtime";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
@@ -395,7 +396,10 @@ it("reads a project opened while the socket connects once, after the engine conf
     expect(socket.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "subscribe", projectId: PRJ }));
     expect(read).not.toHaveBeenCalled();
     socket.onmessage!({ data: JSON.stringify({ type: "project.subscribed", projectId: PRJ, found: true }) });
+    // The initial pressure snapshot can follow the subscription before the workspace arrives.
+    socket.onmessage!({ data: JSON.stringify({ type: "project.resources", projectId: PRJ, resources: { memory: "critical" } }) });
     await first;
+    expect(useProjectStore.getState().current?.resources).toEqual({ memory: "critical" });
     expect(useProjectStore.getState().current?.project).toEqual(project);
     expect(read).toHaveBeenCalledTimes(1);
     expect(api.changes).toHaveBeenCalledTimes(1);
@@ -404,6 +408,41 @@ it("reads a project opened while the socket connects once, after the engine conf
     stop();
     vi.unstubAllGlobals();
   }
+});
+
+it("keeps the open computer's resource warning across reads and replaces it on recovery or a computer change", async () => {
+  const { project } = open();
+  vi.spyOn(api, "workspace").mockResolvedValue({ project, timeline: null });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
+  vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+  vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [] });
+  const disk = { level: "critical" as const, freeBytes: 1, criticalBytes: 1024 };
+  const report = { type: "project.resources" as const, projectId: PRJ, resources: { disk, memory: "low" as const } };
+  initial.applyEvent(report);
+  initial.applyEvent({ ...report, projectId: "prj_elsewhere", resources: {} });
+  await initial.load(PRJ);
+  expect(store().resources).toEqual(report.resources);
+  initial.applyEvent({ ...report, resources: { disk } });
+  expect(store().resources).toEqual({ disk });
+  initial.applyEvent({ ...report, resources: {} });
+  expect(store().resources).toBeUndefined();
+  initial.applyEvent(report);
+  const saved = store();
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("11111111-1111-4111-8111-111111111111");
+  const read = initial.load(PRJ);
+  expect(store().resources).toBeUndefined();
+  await read;
+  expect(store().resources).toBeUndefined();
+  useProjectStore.setState({ current: null });
+  const restored = initial.load(PRJ, 0, { workspace: saved });
+  expect(store().resources).toBeUndefined();
+  await restored;
+  expect(store().resources).toBeUndefined();
+  // A newer read takes over the same subscription before the earlier read has delivered its snapshot.
+  const first = initial.load(PRJ);
+  initial.applyEvent(report);
+  await Promise.all([first, initial.load(PRJ)]);
+  expect(store().resources).toEqual(report.resources);
 });
 
 it("keeps the last opened project when an earlier load or head refresh finishes late", async () => {

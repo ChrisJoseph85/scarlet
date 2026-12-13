@@ -668,7 +668,7 @@ it("keeps both still slots free when Working returns to a loaded picture before 
   }
 });
 
-it("retries failed review thumbnails on reconnect while keeping loaded pictures in place", async () => {
+it.each(["reconnect", "memory recovery"])("retries failed review thumbnails on %s while keeping loaded pictures in place", async cause => {
   const store = new RailStore();
   try {
     const rows = Array.from({ length: 23 }, (_, i) => graphic(i, i, "Edit " + i, {
@@ -679,7 +679,13 @@ it("retries failed review thumbnails on reconnect while keeping loaded pictures 
     const thumbnail = (t: number) => `/projects/p/versions/v1/frame?frame=${t * 30}`;
     const conversations = emptyConversations({ thumbnail });
     const pictures = () => [...container.querySelectorAll<HTMLImageElement>(".review-rail-list .review-poster img")];
-    const reconnect = () => act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+    const recover = () => act(async () => {
+      if (cause === "reconnect") window.dispatchEvent(new Event("scarlet:reconnected"));
+      else {
+        useProjectStore.setState(s => ({ current: { ...s.current!, resources: { memory: "critical" } } }));
+        useProjectStore.setState(s => ({ current: { ...s.current!, resources: undefined } }));
+      }
+    });
     await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} conversations={conversations}
       open={{ working: false, done: false }} onOpen={vi.fn()} />));
     const before = pictures();
@@ -693,19 +699,19 @@ it("retries failed review thumbnails on reconnect while keeping loaded pictures 
     for (const img of before.slice(1)) await settle(img, "error");
     expect(pictures()).toEqual([loaded]);
     request.mockClear();
-    await reconnect();
+    await recover();
     const retried = pictures();
     expect(retried[0]).toBe(loaded);
     expect(loaded.hasAttribute("data-loaded")).toBe(true);
     expect(request).toHaveBeenCalledTimes(STILL_CONNECTIONS);
 
-    // If the host drops out again, wait for the next connection without looping.
+    // Another failure waits for the next recovery without looping.
     await settle(retried[1]!, "error");
     for (const img of retried.slice(2)) await settle(img, "load");
     expect(request.mock.calls.map(([url]) => url)).toEqual(rows.slice(1).map(row => thumbnail(row.displayAt)));
     await act(async () => { vi.advanceTimersByTime(30_000); });
     expect(pictures()).toHaveLength(rows.length - 1);
-    await reconnect();
+    await recover();
     expect(pictures()).toHaveLength(rows.length);
     expect(pictures()[1]).not.toBe(retried[1]);
     expect(request.mock.calls.at(-1)?.[0]).toBe(thumbnail(1));

@@ -393,7 +393,15 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
   const signal = AbortSignal.any([interrupted, policy]);
   if (transcriptionHeld(ctx, projectId)) controller.abort(new Error("Project media processing stopped."));
   let wav: string | undefined;
-  const waitForRoom = () => ctx.renders.waitForMediaRoom(projectId, signal);
+  const waitForRoom = () => ctx.renders.waitForMediaRoom(projectId, signal, blockedBy => {
+    quietProgress(ctx, `transcription wait (${task.id})`, () => ctx.db.transaction(() => {
+      const current = ctx.repos.tasks.get(task.id);
+      if (current?.state !== "running" || current.progress?.blockedBy === blockedBy) return;
+      // The first wait can precede even the queued stage. Later waits keep the words and alignment already measured.
+      const progress = current.progress ?? { stage: "queued", fraction: 0, words: { fraction: 0 } };
+      saveTask(ctx, { ...current, progress: { ...progress, blockedBy } });
+    }, "immediate")());
+  });
   const work: AudioWork = { mediaId: asset.id, kind: "transcript", waitForRoom };
   const alignment: AudioWork = { mediaId: asset.id, kind: "alignment", waitForRoom };
   const lane = whisperLane(ctx, provider.separateWhisperLane);

@@ -2110,6 +2110,50 @@ it("waits for the interrupted export to close before spending the one low-disk c
   expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
 });
 
+it("reports measured memory and disk pressure independently without pruning an idle library", async () => {
+  const { ctx } = workspace;
+  await settle();
+  const gb = 1024 ** 3;
+  const report = vi.fn();
+  const available = vi.spyOn(machine, "availableMemory").mockReturnValue(undefined);
+  const limits = vi.mocked(machine.effectiveRenderLimits).mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+  const read = vi.mocked(libraryDisk).mockResolvedValue({ freeBytes: 8 * gb, totalBytes: 32 * gb, low: true });
+  const tick = async () => { ctx.renders.onMemoryChange(); await settle(); };
+  ctx.bus.on("resources.changed", report);
+  await tick();
+  const disk = { level: "low", freeBytes: 8 * gb, criticalBytes: 4 * gb };
+  expect(report.mock.calls).toEqual([[{ disk }]]);
+  // The Mac's first sample can be pending. Only a measured shortage should warn the editor.
+  available.mockReturnValue(gb / 2);
+  await tick();
+  expect(report).toHaveBeenLastCalledWith({ memory: "critical", disk });
+  available.mockReturnValue(undefined);
+  read.mockResolvedValue(undefined);
+  await tick();
+  expect(report).toHaveBeenCalledTimes(2);
+  available.mockReturnValue(1.5 * gb);
+  limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: true });
+  read.mockResolvedValue({ freeBytes: 8 * gb + 1000, totalBytes: 32 * gb, low: true });
+  await tick();
+  expect(report).toHaveBeenLastCalledWith({ memory: "low", disk });
+  await tick();
+  expect(report).toHaveBeenCalledTimes(3);
+  read.mockResolvedValue({ freeBytes: 3 * gb, totalBytes: 32 * gb, low: true });
+  await tick();
+  expect(report).toHaveBeenLastCalledWith({ memory: "low", disk: { ...disk, freeBytes: 3 * gb, level: "critical" } });
+  // Even one block can raise how much space the editor needs to free past a displayed quarter-gigabyte step.
+  read.mockResolvedValue({ freeBytes: 3 * gb - 4096, totalBytes: 32 * gb, low: true });
+  await tick();
+  expect(report).toHaveBeenLastCalledWith({ memory: "low", disk: { ...disk, freeBytes: 3 * gb - 4096, level: "critical" } });
+  expect(relieveDiskSpaceIfLow).not.toHaveBeenCalled();
+  expect(ctx.renders.waitingForCacheSpace).toBe(false);
+  limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  read.mockResolvedValue({ freeBytes: 12 * gb, totalBytes: 32 * gb, low: false });
+  await tick();
+  expect(report).toHaveBeenLastCalledWith({});
+  ctx.bus.off("resources.changed", report);
+});
+
 it("keeps imports, inspection and playback controllable while an export waits for both memory and disk", async () => {
   const { ctx, app } = workspace;
   ctx.env.openaiKey = "fixture";
@@ -2142,6 +2186,15 @@ it("keeps imports, inspection and playback controllable while an export waits fo
   const [kept, stopped] = await Promise.all([add("one.mp4"), add("two.mp4")]);
   const tasks = () => ctx.repos.tasks.select("kind = 'transcribe'");
   await vi.waitFor(() => expect(tasks()).toHaveLength(2));
+  for (const task of tasks()) {
+    expect(task.startedAt).toBeUndefined();
+    expect(task.progress).toMatchObject({ stage: "queued", fraction: 0, blockedBy: "memory" });
+  }
+  const waits: Array<string | undefined> = [];
+  ctx.bus.on("ws", event => {
+    if (event.type === "task.updated" && event.task.context.mediaId === kept && !event.task.startedAt && event.task.progress?.stage === "queued")
+      waits.push(event.task.progress.blockedBy);
+  });
   expect(listen).not.toHaveBeenCalled();
   expect(speakers).not.toHaveBeenCalled();
   const watch = await post(root + "/watch-clip?wait=0", { mediaId: kept, from: 0, to: 1 });
@@ -2159,10 +2212,13 @@ it("keeps imports, inspection and playback controllable while an export waits fo
   await turns();
   expect(listen).not.toHaveBeenCalled();
   expect(encode).not.toHaveBeenCalled();
+  ctx.renders.onMemoryChange(); // Another sample of the same hold must not send another update.
+  expect(waits).toEqual(["disk"]);
   full.mockReturnValue(false);
   disk.mockResolvedValue({ freeBytes: 8 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: false });
   ctx.renders.onMemoryChange();
   await settle();
+  expect(waits).toEqual(["disk", undefined]);
   expect(encode).toHaveBeenCalledOnce();
   expect(listen).toHaveBeenCalledOnce();
   expect(ctx.repos.projects.getMedia(kept)?.transcriptId).toBeDefined();

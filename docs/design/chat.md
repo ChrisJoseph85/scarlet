@@ -2,6 +2,8 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
+A live edit waiting on transcription says when it needs disk space or memory. Once the hold clears, the usual progress returns. The stage history and live step name checks such as lip sync even when a model sends them through a shared tool (2026-12-12).
+
 By default, Enter sends a message and Shift+Enter starts a new line. With Ctrl+Enter (⌘Enter on Mac) selected in Settings → Shortcuts, Enter starts a new line. Enter and Tab still complete skill and style names, and a complete command follows the chosen send shortcut.
 
 In a local project with no account connected, a draft ready to send offers “Sign in to send”. That button and the usual send shortcut open the same Claude, ChatGPT and Google choices as [first sign-in](first-run.md). The draft, its target and attachments stay in place. The editor reviews and sends it after signing in. If the first request will use a key, the box names the provider, says “API key (pay per use)” and offers “Use a subscription”. Notes need no account.

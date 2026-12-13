@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ImportedMediaSummary, ScarletClient, Task } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
 import { z } from "zod/v3";
+import { transcriptionNote } from "./media-state.js";
 import { describeError, json, type ToolRegistrar } from "./tool-result.js";
 
 type Wait = "none" | "ready" | "transcribed";
@@ -36,7 +37,7 @@ function failure(result: FileResult, error: unknown, signal: AbortSignal, retry 
   }
 }
 
-type Transcription = Pick<Task, "id" | "state" | "error">;
+type Transcription = Pick<Task, "id" | "state" | "error" | "progress">;
 
 /** Observe the original job. Preparing a transcript here could retry a failed job or start a paid one. */
 async function waitForWords(client: ScarletClient, job: Transcription, signal: AbortSignal, result: FileResult) {
@@ -61,6 +62,7 @@ async function waitForWords(client: ScarletClient, job: Transcription, signal: A
     }
   } catch (error) {
     failure(result, error, signal);
+    if (result.timedOut && job.progress?.blockedBy) result.reason = `The transcript is ${transcriptionNote(job.progress)}.`;
   }
 }
 

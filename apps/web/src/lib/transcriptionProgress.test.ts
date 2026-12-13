@@ -34,6 +34,16 @@ describe("transcription progress", () => {
       media, ["cam", "mic"])).toEqual({ stage: "aligning", fraction: 0.375 });
   });
 
+  it("reports a resource hold only for outstanding transcripts with no other file advancing", () => {
+    const media = [{ id: "cam", duration: 20 }, { id: "mic", duration: 20 }];
+    const blocked = task("cam", { stage: "transcribing", fraction: 0.2, blockedBy: "disk" });
+    const queued = task("mic", { stage: "queued", fraction: 0 });
+    const reading = task("mic", { stage: "transcribing", fraction: 0.4 });
+    expect(transcriptsProgress([blocked, queued], media, ["cam", "mic"])).toMatchObject({ fraction: 0.1, blockedBy: "disk" });
+    expect(transcriptsProgress([blocked, reading], media, ["cam", "mic"])?.blockedBy).toBeUndefined();
+    expect(transcriptsProgress([blocked, queued], [{ ...media[0]!, transcriptId: "saved" }, media[1]!], ["cam", "mic"])?.blockedBy).toBeUndefined();
+  });
+
   it("counts the words alone, which is all a run waits for, so the figure doesn't stop at a third", () => {
     const media = [{ id: "cam", duration: 3000 }, { id: "mic", duration: 1000 }];
     // Whisper is a third of the job: 90% of the words are in while the whole job says 30%, with its alignment still to come.

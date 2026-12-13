@@ -75,6 +75,10 @@
 .simple-header-sub { font-weight: 400; color: var(--color-muted); }
 .simple-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 7px 18px; border-bottom: 1px solid var(--color-line); font-size: 12px; color: var(--color-warn); }
 .simple-banner > span { min-width: 0; overflow-wrap: anywhere; }
+.simple-banner.resource-warning { align-items: flex-start; flex-wrap: nowrap; gap: 7px; line-height: 1.5; }
+.resource-warning > svg { flex: none; margin-top: 2px; }
+.resource-warning strong { font-weight: 500; }
+.media-view .resource-warning { margin-bottom: 12px; padding: 0 0 10px; }
 /* The Transcript: a column on the right of the player, the chat's twin, so the chat stays in view while it is open.
    A fixed monospace time gutter anchors each turn on the left while spoken text flows cleanly in the reading column. */
 .simple-transcript-rail { position: relative; display: flex; flex-direction: column; flex: none; min-height: 0;

@@ -1,6 +1,6 @@
 import { createdMixOf, offersExport, type TaskEvent } from "@scarlet/shared";
 import { clock } from "./format";
-import { pendingMediaWaits, readsPlain, taskActivityLabel, TIDYING, toolName, waitingFor } from "./taskActivity";
+import { pendingMediaWaits, readsPlain, taskActivityLabel, TIDYING, toolInput, toolName, waitingFor } from "./taskActivity";
 
 export const activityKey = (text: string) => text.trim().replace(/\s+/g, " ").replace(/[.!?…]+$/, "").toLowerCase();
 
@@ -23,11 +23,9 @@ export function workActivity(event: TaskEvent, callTime?: CallTime): string | un
   if (event.type !== "tool") return;
   const name = toolName(event);
   if (name === "learning_suggest") return;
-  if (name === "task_log") {
-    const input = event.data?.input;
-    return input && typeof input === "object" && "activity" in input ? reportedActivity(input.activity) : undefined;
-  }
-  return toolWords(name, event.data?.input, callTime) ?? taskActivityLabel(event);
+  const input = toolInput(event);
+  if (name === "task_log") return reportedActivity(input.activity);
+  return toolWords(name, input, callTime) ?? taskActivityLabel(event);
 }
 
 /** A heading can recur with a new result. Only crossing into a different stage ends the previous action. */

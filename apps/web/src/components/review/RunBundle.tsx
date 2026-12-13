@@ -9,9 +9,9 @@ import { blurOnPointerClick } from "../../lib/hotkeys";
 import { requestProgress, stageActivity, type HandOffProgressInput, type ProgressMilestone, type ProgressStageEntry, type RequestProgress } from "../../lib/requestStages";
 import { runProgress } from "../../lib/runProgress";
 import { runNow, STARTING, waitingOnHandOff } from "../../lib/runNow";
-import { runningTranscription, transcriptionProgressLabel, transcriptsProgress } from "../../lib/transcriptionProgress";
+import { runningTranscription, transcriptionHold, transcriptionProgressLabel, transcriptsProgress } from "../../lib/transcriptionProgress";
 import { isWorkingTask, PAUSED_HINT, runAim, runIsActive, runItems, runLines, runSummary, type RunItem, type RunLine } from "../../lib/taskRun";
-import { toolName, TRANSCRIPT_WAIT } from "../../lib/taskActivity";
+import { inputMediaIds, toolInput, toolName, TRANSCRIPT_WAIT } from "../../lib/taskActivity";
 import { useClippedExpand } from "../../lib/uiHooks";
 import { taskModelName } from "../shell/TaskModelsSettings";
 import { Linked } from "../ui/Linked";
@@ -226,29 +226,40 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
   const media = useProjectStore(s => s.current?.media);
   const mediaPaused = useProjectStore(s => s.current?.project?.mediaPaused);
   const transcriptProgress = useMemo(() => {
-    if (doing !== TRANSCRIPT_WAIT) return;
+    if (doing !== TRANSCRIPT_WAIT && doing !== "Thinking") return;
     // The figure is of every recording the run has waited for, saved or not. Counted over the ones still pending, it
     // dropped back each time one of several transcripts was saved. One whose transcript couldn't be made is left out.
     const ids = new Set<string>();
+    // A direct wait for imported files can ask for their words without a separate wait event.
+    const call = events.findLast(event => event.type === "tool");
+    if (call && toolName(call) === "media_wait" && toolInput(call).until === "transcribed") {
+      for (const id of inputMediaIds(toolInput(call))) ids.add(id);
+    }
     for (const { type, data } of events) {
       if (type !== "log" || data?.kind !== "media_wait" || data.wait !== "transcript" || typeof data.mediaId !== "string") continue;
-      if (data.done && data.failed) ids.delete(data.mediaId);
+      if (data.done && (data.failed || doing === "Thinking")) ids.delete(data.mediaId);
       else ids.add(data.mediaId);
     }
-    return transcriptsProgress(tasks ?? [], media ?? [], [...ids]);
+    if (!ids.size) return;
+    const progress = transcriptsProgress(tasks ?? [], media ?? [], [...ids]);
+    // An unresolved resource hold is more informative than a generic thinking step between checks.
+    if (doing === TRANSCRIPT_WAIT || progress?.blockedBy) return progress;
   }, [doing, events, tasks, media]);
-  const transcripts = transcriptProgress?.stage !== "queued" && transcriptionProgressLabel(transcriptProgress);
+  const transcripts = !transcriptProgress?.blockedBy && transcriptProgress?.stage !== "queued" && transcriptionProgressLabel(transcriptProgress);
   // A run cut short, by Scarlet closing or restarting or by a pause, carries on under a new task. Until that attempt
   // makes its first call the line says so: the editor who just reopened Scarlet sees the edit wasn't started over.
   // A model that thinks before that call hasn't made it: "Thinking" doesn't take the words away.
   const pickingUp = !!task.resumeRootId && !rerun && !voice && !activeHandOff && !events.some(e =>
     (e.type === "tool" && toolName(e) !== "task_log") || (e.type === "log" && e.data?.kind === "editor_progress" && e.data.stage));
-  const words = transcripts ? `Transcribing the recordings · ${transcripts}`
+  const blockedBy = !preferHandOff && transcriptProgress?.blockedBy;
+  const words = blockedBy === "disk" ? "Transcription needs more disk space"
+    : blockedBy === "memory" ? "Waiting for memory to transcribe"
+    : transcripts ? `Transcribing the recordings · ${transcripts}`
     : pickingUp ? PICKING_UP
     : preferHandOff ? handOffWords
     : doing ?? (voice ? voicePhase[voice.phase] : task.state === "claimed" ? STARTING : WORKING);
   // A retry, a handoff event or even a fraction too small to change the displayed percent is progress.
-  const held = doing === TRANSCRIPT_WAIT && (mediaPaused || transcriptProgress?.stage === "queued");
+  const held = blockedBy || (doing === TRANSCRIPT_WAIT && (mediaPaused || transcriptProgress?.stage === "queued"));
   const activity = held ? undefined : [task.id, task.startedAt, task.state, events.at(-1)?.at, events.length, words,
     transcriptProgress?.stage, transcriptProgress?.fraction,
     ...handOffs.flatMap(h => [h.task.id, h.task.state, h.events.at(-1)?.at, h.events.length])].join("|");
@@ -555,16 +566,18 @@ function TranscriptWait({ task, onResume, onWait, aside }: { task: Task; onResum
   const making = pending.some(id => runningTranscription(tasks ?? [], id));
   // The figure is of every recording the run waited for. Counted over the ones still pending, it started again each
   // time a transcript was saved.
-  const progress = transcriptionProgressLabel(transcriptsProgress(tasks ?? [], media ?? [], task.needsTranscripts ?? []));
+  const reading = transcriptsProgress(tasks ?? [], media ?? [], task.needsTranscripts ?? []);
+  const hold = transcriptionHold(reading);
+  const progress = transcriptionProgressLabel(reading);
   let status: string, action: { label: string; run(): void } | undefined;
   if (!pending.length) {
     status = `${noun} ready`;
     action = onResume && { label: "Finish edit", run: onResume };
   } else if (task.continueWhenReady) {
-    status = `Finishes when ready${progress ? ` · ${progress}` : ""}`;
+    status = hold ?? `Finishes when ready${progress ? ` · ${progress}` : ""}`;
     action = onWait && { label: "Don’t wait", run: () => onWait(false) };
   } else if (making) {
-    status = `${noun} ${progress ?? "in progress"}`;
+    status = hold ?? `${noun} ${progress ?? "in progress"}`;
     action = onWait && { label: "Finish when ready", run: () => onWait(true) };
   } else {
     // A transcription that was started and isn't running ended without its transcript. Asked to finish once the

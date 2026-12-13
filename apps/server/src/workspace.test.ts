@@ -39,6 +39,7 @@ import { recoverIngest } from "./services/ingest.js";
 import { audioLane } from "./services/audioWork.js";
 import { transcribeMedia } from "./services/transcription.js";
 import * as machine from "./services/machine.js";
+import * as storage from "./services/storage.js";
 import { ensureHead, resolveTimeline, storeVersion } from "./services/timeline.js";
 import { purgeTrash } from "./services/trash.js";
 import { waveformBase } from "./services/waveforms.js";
@@ -843,6 +844,37 @@ it("finishes one background recording through alignment and post-align before st
   }
 });
 
+it("holds a new transcription before loading its model and resumes the same recording when the library has room", async () => {
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
+  const t = twoTurnTranscription();
+  const gb = 1024 ** 3;
+  const full = vi.spyOn(storage, "isLibraryDiskCritical").mockReturnValue(true);
+  const sample = vi.spyOn(storage, "libraryDisk").mockResolvedValue({ freeBytes: 2 * gb, totalBytes: 100 * gb, low: true });
+  const clean = vi.spyOn(storage, "relieveDiskSpaceIfLow").mockResolvedValue(undefined);
+  try {
+    const pending = transcribeMedia(t.ctx, project.id, t.media);
+    await vi.waitFor(() => expect(t.task()?.progress?.blockedBy).toBe("disk"));
+    const held = t.task();
+    expect(held.startedAt).toBeUndefined();
+    expect(t.recognitions()).toBe(0);
+    expect(clean).toHaveBeenCalledOnce();
+    // The queue reports the hold immediately. The warning follows the single attempt to make room.
+    await vi.waitFor(() => expect(t.ctx.renders.resourceSnapshot().disk).toMatchObject({ level: "critical", freeBytes: 2 * gb }));
+    full.mockReturnValue(false);
+    sample.mockResolvedValue({ freeBytes: 12 * gb, totalBytes: 100 * gb, low: false });
+    t.ctx.renders.onMemoryChange();
+    await pending;
+    expect(t.task()).toMatchObject({ id: held.id, state: "done" });
+    expect(t.task().progress).toBeUndefined();
+    expect(t.recognitions()).toBe(1);
+    expect(t.ctx.renders.resourceSnapshot()).toEqual({});
+    expect(clean).toHaveBeenCalledOnce();
+    while (t.ctx.pending.size) await Promise.allSettled([...t.ctx.pending]);
+  } finally {
+    full.mockRestore(); sample.mockRestore(); clean.mockRestore(); t.restore();
+  }
+});
+
 it("keeps a transcript readable and waits for memory between alignment turns", async () => {
   await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
   const limits = vi.mocked(machine.effectiveRenderLimits);
@@ -859,10 +891,13 @@ it("keeps a transcript readable and waits for memory between alignment turns", a
     await vi.waitFor(() => expect(t.linked()?.aligning?.through).toBe(10.5));
     expect(turns).toEqual([1]);
     expect(t.task().state).toBe("running");
+    const held = t.task().progress;
     expect((await workspace.app.request("/health")).status).toBe(200);
     limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
     t.ctx.renders.onMemoryChange();
     await pending;
+    expect(held).toMatchObject({ stage: "aligning", blockedBy: "memory", words: { fraction: 1 } });
+    expect(held?.fraction).toBeGreaterThan(1 / 3);
     while (t.ctx.pending.size) await Promise.allSettled([...t.ctx.pending]);
     expect(t.recognitions()).toBe(1);
     expect(turns).toEqual([1, 2]);

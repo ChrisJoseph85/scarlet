@@ -49,6 +49,7 @@ const toolActivity: Record<string, string> = {
   multicam_analyze: "Matching speakers to cameras",
   timeline_propose: "Proposing edit",
   timeline_sync_multicam: "Syncing cameras and audio",
+  timeline_picture_sync: "Syncing picture and sound",
   timeline_switch_cameras: "Switching camera angles",
   timeline_crossfade_audio: "Smoothing dialogue",
   timeline_framing: "Framing the picture",
@@ -128,16 +129,38 @@ function progressLabel(text: string): string | undefined {
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
-const toolNames = new WeakMap<TaskEvent, string>();
+interface ActivityCall { name: string; input: Record<string, unknown> }
+const calls = new WeakMap<TaskEvent, ActivityCall>();
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const bareName = (name: string) => name.replace(/^(?:mcp__scarlet__|mcp_scarlet_|scarlet(?:__|[./:]))/i, "").replaceAll(".", "_").toLowerCase();
 
-export function toolName(event: TaskEvent): string {
-  const known = toolNames.get(event);
-  if (known !== undefined) return known;
-  const name = typeof event.data?.tool === "string" ? event.data.tool : event.text.trim().split(/\s+/, 1)[0] ?? "";
-  const tool = name.replace(/^(?:mcp__scarlet__|mcp_scarlet_|scarlet(?:__|[./]))/i, "").replaceAll(".", "_").toLowerCase();
-  toolNames.set(event, tool);
-  return tool;
+/** Read both current calls and saved histories from hosts that report the MCP dispatcher as the tool. */
+function activityCall(event: TaskEvent): ActivityCall {
+  const known = calls.get(event);
+  if (known) return known;
+  const tool = event.data?.tool;
+  const raw = typeof tool === "string" ? tool : event.text.trim().split(/\s+/, 1)[0] ?? "";
+  let name = bareName(raw);
+  let input = record(event.data?.input) ? event.data.input : {};
+  if (tool === "call_mcp_tool" && input.ServerName === "scarlet" && typeof input.ToolName === "string" && record(input.Arguments)) {
+    name = bareName(input.ToolName);
+    input = input.Arguments;
+    if (name === "tool_call" && typeof input.name === "string" && (input.arguments == null || record(input.arguments))) {
+      const target = bareName(input.name.trim());
+      // Scarlet refuses questions sent through tool_call. They never reach the editor.
+      if (target !== "task_question") {
+        name = target;
+        input = input.arguments ?? {};
+      }
+    }
+  }
+  const call = { name, input };
+  calls.set(event, call);
+  return call;
 }
+
+export const toolName = (event: TaskEvent) => activityCall(event).name;
+export const toolInput = (event: TaskEvent) => activityCall(event).input;
 
 export const waitLabels: Record<string, string> = { transcript: "the transcript", sound: "the sound analysis", dialogue: "dialogue analysis" };
 /** The live line while a run waits for a transcript. */
@@ -171,8 +194,9 @@ export function inputMediaIds(input: unknown): string[] {
 /** The media work this tool call is collecting, when that work is still being prepared. */
 export function waitingFor(event: TaskEvent, waits: ReadonlySet<string>): string | undefined {
   if (event.type !== "tool" || !waits.size) return;
-  const wait = waitTools[toolName(event)];
-  return inputMediaIds(event.data?.input).some(mediaId => {
+  const { name, input } = activityCall(event);
+  const wait = waitTools[name];
+  return inputMediaIds(input).some(mediaId => {
     const key = waitKey(wait, mediaId);
     return key && waits.has(key);
   }) ? wait : undefined;
@@ -181,8 +205,8 @@ export function waitingFor(event: TaskEvent, waits: ReadonlySet<string>): string
 function toolLabel(name: string, event: TaskEvent): string | undefined {
   if (!Object.hasOwn(toolActivity, name)) return;
   const label = toolActivity[name]!;
-  const input = event.data?.input;
-  if (!input || typeof input !== "object") return label;
+  const input = toolInput(event);
+  if (name === "media_wait" && input.until === "transcribed" && inputMediaIds(input).length) return TRANSCRIPT_WAIT;
   if ("index" in input && typeof input.index === "number" && Number.isSafeInteger(input.index) && input.index >= 0) {
     const count = "count" in input && typeof input.count === "number" && Number.isSafeInteger(input.count) && !("wholePicture" in input && input.wholePicture) ? input.count : 1;
     // The call's own count of where it is isn't a number the editor knows: "Edit 3" in the chat is the third edit of
@@ -203,8 +227,8 @@ export function taskActivityLabel(event: TaskEvent, waits: ReadonlySet<string> =
       if (wait) return `Waiting for ${waitLabels[wait]}`;
       const tool = toolName(event);
       if (tool === "task_log") {
-        const input = event.data?.input;
-        return input && typeof input === "object" && "text" in input && typeof input.text === "string" ? progressLabel(input.text) : undefined;
+        const { text } = toolInput(event);
+        return typeof text === "string" ? progressLabel(text) : undefined;
       }
       return toolLabel(tool, event);
     }
