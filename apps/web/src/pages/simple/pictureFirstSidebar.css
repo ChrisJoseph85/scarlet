@@ -126,11 +126,13 @@
   border: 0;
   background: transparent;
 }
-/* A new edit and a follow-up use the same space as the one-line reply target.
-   Keep that area clickable by including it in the text field and its sizing copy. */
+/* Leave room for a reply title above the field, outside its border. Starter
+   skills already occupy that space. The typing line and actions stay put. */
 [data-workspace] .simple-rail .composer-input { --reply-row: 30px; }
-[data-workspace] .simple-rail .simple-thread:not([data-notes-mode]) .composer-context-row + .composer-box {
-  --draft-inset: var(--reply-row);
+[data-workspace] .simple-rail .simple-thread:not([data-notes-mode])
+  .composer-input:not(.composer-suggestions + *) > .composer-context-row + .composer-box:not(.is-voice-only) {
+  position: relative; /* Anchor the skills and styles menus to the visible edge. */
+  margin-top: var(--reply-row);
 }
 [data-workspace] .simple-rail .composer-input > .composer-box {
   --composer-surface: #212123;
@@ -159,11 +161,9 @@
   font-weight: 400;
 }
 [data-workspace] .simple-rail .composer-box .composer-message {
-  min-height: calc(63px + var(--draft-inset, 0px));
-  max-height: calc(min(10rem, 26vh) + var(--draft-inset, 0px));
+  min-height: 63px;
 }
 [data-workspace] .simple-rail .composer-box .composer-message > * {
-  padding-top: calc(10px + var(--draft-inset, 0px));
   font-size: 15px;
   line-height: 22px;
 }

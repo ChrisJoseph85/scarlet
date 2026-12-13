@@ -92,7 +92,8 @@ describe("starter skill suggestions in the workspace", () => {
   it("shows suggested skills above the input box for a first-time user with an empty project", async () => {
     await renderWorkspace({ editorRequests: 0, tasks: [] });
     const panel = container.querySelector(".composer-suggestions");
-    expect(panel).not.toBeNull();
+    expect(panel?.textContent).not.toContain("Try a skill");
+    expect(panel?.querySelector(".composer-suggestion + .composer-suggestions-all")?.textContent).toBe("All skills");
     const labels = Array.from(container.querySelectorAll(".composer-suggestion")).map(el => el.textContent);
     expect(labels).toEqual(["Talking head", "Short", "Product demo", "Podcast", "Vlog"]);
   });

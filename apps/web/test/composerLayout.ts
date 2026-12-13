@@ -18,14 +18,16 @@ export function checkComposerLayout(states: string[]) {
     const rect = selector => rail.querySelector(selector).getBoundingClientRect();
     const box = rect(".composer-input"), field = rail.querySelector(".composer-input textarea"), send = rect(".composer-send");
     const text = field.getBoundingClientRect().top + parseFloat(getComputedStyle(field).paddingTop);
-    return { top: box.top, bottom: box.bottom, left: box.left, width: box.width, text, send: send.top };
+    const surface = rail.querySelector(".composer-box");
+    const inset = text - surface.getBoundingClientRect().top - parseFloat(getComputedStyle(surface).borderTopWidth);
+    return { top: box.top, bottom: box.bottom, left: box.left, width: box.width, inset, text, send: send.top };
   }))`;
   const result = execFileSync("xcrun", ["swift", join(import.meta.dirname, "measureLayout.swift")], {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
   });
   for (const [first, ...rest] of JSON.parse(result)) {
     expect(first.bottom).toBe(788);
-    expect(first.text).toBeGreaterThan(first.top);
+    expect(first.inset).toBe(10);
     for (const position of rest) expect(position).toEqual(first);
   }
 }

@@ -149,29 +149,16 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   position: relative;
   z-index: 1;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 6px;
   min-width: 0;
   margin-bottom: 12px;
 }
-.composer-suggestions-head {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  padding: 0 2px;
-}
-.composer-suggestions-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--color-dim);
-  letter-spacing: .01em;
-}
 .composer-suggestions-all {
-  flex: none;
-  padding: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
   border: 0;
   border-radius: 5px;
   background: none;
@@ -182,6 +169,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   cursor: pointer;
   transition: background-color .12s ease, color .12s ease;
 }
+.composer-suggestions-all svg { transform: rotate(-90deg); }
 .composer-suggestions-all:is(:hover, :focus-visible) {
   background: rgb(255 255 255 / 7%);
   color: var(--color-fg);
@@ -193,7 +181,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   place-items: center;
   width: 22px;
   height: 22px;
-  margin-right: -4px;
+  margin: 2px 0 0 auto;
   padding: 0;
   border: 0;
   border-radius: 5px;
@@ -207,21 +195,27 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   color: var(--color-fg);
 }
 .composer-suggestions-dismiss:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 1px; }
+/* Balance wrapped rows so “All skills” stays with the suggestions. */
 .composer-suggestions-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
   min-width: 0;
+  margin: -3px;
+  line-height: 0;
+  text-wrap: balance;
+}
+.composer-suggestions-list > button {
+  margin: 3px;
+  vertical-align: middle;
 }
 /* Borderless soft pills, matching Scarlet's choice pills above the box. */
 .composer-suggestion {
-  max-width: 100%;
-  padding: 5px 11px;
+  display: inline-block;
+  max-width: calc(100% - 6px);
+  padding: 5px 9px;
   border: 0;
   border-radius: 999px;
   background: rgb(255 255 255 / 6.5%);
   color: var(--color-fg);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.3;
   white-space: nowrap;

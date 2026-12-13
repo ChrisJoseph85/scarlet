@@ -18,28 +18,6 @@ export function SuggestedSkills({ skills, totalSkills, onPick, onBrowseAll, onDi
   if (!skills.length) return null;
   return (
     <section className="composer-suggestions" aria-label="Suggested skills to try">
-      <div className="composer-suggestions-head">
-        <span className="composer-suggestions-title">Try a skill</span>
-        {totalSkills > 0 && (
-          <button
-            type="button"
-            className="composer-suggestions-all"
-            title="Browse all skills (/)"
-            onClick={onBrowseAll}
-          >
-            All skills
-          </button>
-        )}
-        <button
-          type="button"
-          className="composer-suggestions-dismiss"
-          aria-label="Dismiss skill suggestions"
-          title="Dismiss suggestions"
-          onClick={onDismiss}
-        >
-          <Icon name="x" size={11} />
-        </button>
-      </div>
       <div className="composer-suggestions-list">
         {skills.map(skill => (
           <button
@@ -52,7 +30,27 @@ export function SuggestedSkills({ skills, totalSkills, onPick, onBrowseAll, onDi
             {skillDisplayLabel(skill)}
           </button>
         ))}
+        {totalSkills > 0 && (
+          <button
+            type="button"
+            className="composer-suggestions-all"
+            title="Browse all skills (/)"
+            onClick={onBrowseAll}
+          >
+            All skills
+            <Icon name="chevron" size={11} />
+          </button>
+        )}
       </div>
+      <button
+        type="button"
+        className="composer-suggestions-dismiss"
+        aria-label="Dismiss skill suggestions"
+        title="Dismiss suggestions"
+        onClick={onDismiss}
+      >
+        <Icon name="x" size={11} />
+      </button>
     </section>
   );
 }
