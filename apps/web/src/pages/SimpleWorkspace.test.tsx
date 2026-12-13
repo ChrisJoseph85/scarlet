@@ -5311,7 +5311,7 @@ it("can restart from the header and still open Updates from ⋯", async () => {
   const router = await showWithSettings();
   const shortcut = updateShortcut()!;
   expect(shortcut.classList.contains("is-ready")).toBe(true);
-  expect(shortcut.textContent).toBe("Update Scarlet");
+  expect(shortcut.getAttribute("aria-label")).toBe("Update Scarlet");
   expect(shortcut.getAttribute("aria-description")).toBe("Scarlet v1.5.0 is ready to install");
   expect(shortcut.querySelector("svg")).not.toBeNull();
   expect(shortcut.getAttribute("aria-haspopup")).toBe("menu");
@@ -5326,7 +5326,7 @@ it("can restart from the header and still open Updates from ⋯", async () => {
   await click(action);
   expect(document.querySelector('[role="menu"] [role="alert"]')?.textContent).toContain("An edit is running.");
   await click(shortcut);
-  expect(updateShortcut()?.textContent).toBe("Update Scarlet");
+  expect(updateShortcut()?.getAttribute("aria-label")).toBe("Update Scarlet");
   await openMenu();
   const row = menuRow("Updates");
   expect(row.textContent).toContain("v1.5.0");
@@ -5339,13 +5339,27 @@ it("can restart from the header and still open Updates from ⋯", async () => {
   expect(restart).toHaveBeenCalledTimes(1);
 });
 
-it("shows download progress in the header dropdown and ⋯ without an attention dot", async () => {
+it("keeps Caching visible beside the update ring and shows download progress on hover, in the dropdown and in ⋯", async () => {
+  const video = data.media.find(m => m.kind === "video")!;
+  vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: video.id, state: "caching", initial: true, progress: 0.14 }] });
   const building = { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 };
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   await showWithSettings();
-  expect(updateShortcut()?.textContent).toBe("Update Scarlet 42%");
-  await click(updateShortcut()!);
+  const shortcut = updateShortcut()!;
+  expect(mediaButton().textContent).toBe("Caching14%");
+  expect(lineDrawn(mediaLine())).toBe(14);
+  expect(shortcut.textContent).toBe("");
+  expect(shortcut.querySelector(".update-button-ring")).not.toBeNull();
+  expect(shortcut.getAttribute("aria-description")).toBe("Downloading Scarlet v1.5.0 · 42%");
+  await act(async () => shortcut.focus());
+  expect(document.querySelector(".button-tip")?.textContent).toBe("Downloading Scarlet v1.5.0 · 42%");
+  await act(async () => shortcut.blur());
+  expect(document.querySelector(".button-tip")).toBeNull();
+  await act(async () => { shortcut.dispatchEvent(new PointerEvent("pointerover", { bubbles: true })); });
+  expect(document.querySelector(".button-tip")?.textContent).toBe("Downloading Scarlet v1.5.0 · 42%");
+  await click(shortcut);
+  expect(document.querySelector(".button-tip")).toBeNull();
   expect(document.querySelector('[role="menu"] [role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
   expect(document.querySelector('[role="menu"] button')).toBeNull();
   await click(updateShortcut()!);

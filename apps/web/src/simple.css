@@ -14,7 +14,10 @@
 .simple-tools { display: flex; align-self: stretch; align-items: center; gap: 2px; margin-left: auto; min-width: 0; }
 .simple-tools > div { min-width: 0; }
 .simple-tools > .simple-media, .simple-tools .update-trigger, .simple-tools > div:last-child { flex: none; }
-.simple-tools .update-trigger { margin-inline: 2px; }
+.simple-tools .update-trigger { width: 32px; height: 32px; padding: 0; justify-content: center; }
+/* Keep the empty ring visible at 0% and carry any linked computer’s ready or warning color. */
+.simple-tools .update-trigger .update-button-ring-track { stroke: color-mix(in srgb, currentColor 52%, transparent); }
+.simple-tools .update-trigger:is(.is-ready, .is-warn) .update-button-ring-arc { stroke: currentColor; }
 .simple-tools .btn-quiet { font-size: 12px; padding-inline: 8px; }
 
 .simple-thread { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
@@ -425,18 +428,10 @@
   .media-activity-percent { font-size: 11px; }
 }
 .simple-tools:has(.media-activities) > div:has(> .simple-model) { min-width: 28px; }
-/* Give the update shortcut its icon width first, before abbreviating an activity. */
-.simple-tools:has(.media-activities) .update-trigger { flex: 0 10 auto; min-width: 30px; overflow: hidden; }
-.simple-tools:has(.media-activities) .update-trigger > svg { flex: none; }
-.simple-tools:has(.media-activities) .update-trigger-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .simple-rail[data-narrow] .simple-header:has(.media-activities) { gap: 2px; }
 .simple-rail[data-narrow] .simple-tools:has(.media-activities) .simple-model { padding-inline: 4px; }
 .simple-rail[data-narrow] .simple-media.is-busy { min-width: 70px; }
 /* Leave the model and usage controls accessible even beside an update and an active transfer. */
-@container workspace-header (width < 300px) {
-  .simple-tools .update-trigger { flex: none; }
-  .simple-tools .update-trigger :is(.update-trigger-text, svg:last-child) { display: none; }
-}
 @container workspace-header (width < 245px) {
   .simple-tools:has(.media-activities):has(.update-trigger) { gap: 0; }
   .simple-tools:has(.media-activities):has(.update-trigger) :is(.simple-more, .update-trigger, .simple-model),

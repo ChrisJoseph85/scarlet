@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 const ENABLED_ITEM = '[role="menuitem"]:not(:disabled)';
 
 /** `description` explains a visual mark. `floating` lets the menu escape a scrolling container. */
-export function Dropdown({ button, children, align = "left", width = 260, label, above = false, description, floating = false, triggerClass, onOpenChange }: { button: ReactNode; children: (close: () => void) => ReactNode; align?: "left" | "right"; width?: number; label: string; above?: boolean; description?: string; floating?: boolean; triggerClass?: string; onOpenChange?: (open: boolean) => void }) {
+export function Dropdown({ button, children, align = "left", width = 260, label, above = false, description, floating = false, triggerClass, triggerTitle, onOpenChange }: { button: ReactNode; children: (close: () => void) => ReactNode; align?: "left" | "right"; width?: number; label: string; above?: boolean; description?: string; floating?: boolean; triggerClass?: string; triggerTitle?: string; onOpenChange?: (open: boolean) => void }) {
   const [open, setOpen] = usePopupState(false);
   useEffect(() => {
     if (!open || !onOpenChange) return;
@@ -109,7 +109,7 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
         items[next]?.focus();
       }
     }}>
-      <button ref={trigger} type="button" aria-haspopup="menu" aria-expanded={open} aria-label={label} aria-description={description} onClick={() => {
+      <button ref={trigger} type="button" aria-haspopup="menu" aria-expanded={open} aria-label={label} aria-description={description} title={triggerTitle} onClick={() => {
         setOpen(!open);
         if (!open && floating) focusFirstItem();
       }} data-tauri-drag-region={triggerClass ? "false" : undefined} className={triggerClass ?? "inline-flex items-center rounded-md hover:bg-raised focus-visible:bg-raised"}>

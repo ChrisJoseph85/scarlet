@@ -17,7 +17,7 @@ function updateRouter(shortcut = <UpdateButton />) {
   ]);
 }
 
-it("keeps the workspace shortcut visible from preparation through installation", async () => {
+it("keeps one workspace icon from preparation through installation", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   const commit = "e".repeat(40);
@@ -33,16 +33,23 @@ it("keeps the workspace shortcut visible from preparation through installation",
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
     await poll();
-    expect(container.querySelector("button.update-trigger")?.textContent).toBe("Update Scarlet 23%");
+    const trigger = () => container.querySelector<HTMLButtonElement>("button.update-trigger")!;
+    expect(trigger().textContent).toBe("");
+    expect(trigger().getAttribute("aria-label")).toBe("Update Scarlet");
+    expect(trigger().title).toBe("Preparing Scarlet update · 23%");
+    expect(trigger().childElementCount).toBe(1);
+    expect(trigger().querySelector(".update-button-ring")).not.toBeNull();
 
     status.mockResolvedValue({ ready: commit, building: null });
     await poll();
-    const trigger = () => container.querySelector<HTMLButtonElement>("button.update-trigger");
-    expect(trigger()?.textContent).toBe("Update Scarlet");
-    expect(trigger()?.classList.contains("is-ready")).toBe(true);
+    expect(trigger().textContent).toBe("");
+    expect(trigger().title).toBe("Scarlet update is ready to install");
+    expect(trigger().classList.contains("is-ready")).toBe(true);
+    expect(trigger().querySelector(".update-button-ring")).toBeNull();
+    expect(trigger().querySelectorAll("svg")).toHaveLength(1);
 
     // A new build can begin while Updates is open. Keep its status visible there.
-    await act(async () => trigger()!.click());
+    await act(async () => trigger().click());
     await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
     expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
     const newer = { revision: "f".repeat(40), done: 0.1, step: 0, stepStarted: 0, stepSeconds: 0 };
@@ -50,7 +57,7 @@ it("keeps the workspace shortcut visible from preparation through installation",
     await poll();
     expect(container.querySelector(".computer-update-info")?.textContent).toContain("Preparing 10%");
     await act(async () => router.navigate(-1));
-    expect(trigger()?.textContent).toBe("Update Scarlet 10%");
+    expect(trigger().title).toBe("Preparing Scarlet update · 10%");
   } finally {
     await act(async () => root.unmount());
     router.dispose();

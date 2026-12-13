@@ -54,8 +54,13 @@
 @container workspace-header (width < 345px) {
   [data-workspace] .simple-review-heading { order: 1; flex-basis: 100%; position: relative; left: var(--second-line-offset, 0px); }
 }
+@container workspace-header (width < 380px) {
+  [data-workspace] .simple-review-heading:has(~ .simple-tools .update-trigger) {
+    order: 1; flex-basis: 100%; position: relative; left: var(--second-line-offset, 0px);
+  }
+}
 @container workspace-header (width < 510px) {
-  [data-workspace] .simple-review-heading:has(~ .simple-tools :is(.media-activities, .update-trigger)) {
+  [data-workspace] .simple-review-heading:has(~ .simple-tools .media-activities) {
     order: 1;
     flex-basis: 100%;
     position: relative;

@@ -378,6 +378,16 @@ it("updates only the linked computer selected in the header menu", async () => {
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
 });
 
+it("names the ring’s progress when another computer is ready", async () => {
+  listed = [studio, { ...mini, ready: undefined, preparingPercent: 36 }];
+  function Workspace() { return <UpdateShortcut updates={useUpdateMenu()} workspace />; }
+  await act(async () => root.render(<MemoryRouter><Workspace /></MemoryRouter>));
+  await refresh();
+  expect(trigger().querySelector(".update-button-ring")).not.toBeNull();
+  expect(trigger().title).toBe("Scarlet v1.5.0 is ready on Mac Studio · Updating on Mac mini (36%)");
+  expect(trigger().getAttribute("aria-description")).toBe(trigger().title);
+});
+
 it("keeps the menu open as each computer finishes its own download", async () => {
   const building = { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 };
   status.mockResolvedValue({ ready: null, building, source: "release" });

@@ -24,7 +24,7 @@ The editor asked for the finished export and the copy in progress to look consis
 
 In the workspace ⋯ menu, actions with keyboard shortcuts show them on the right (2026-12-10). **App settings** shows ⌘, on Mac or Ctrl+, on Windows and Linux. **Hide transcript** shows Esc when it closes the transcript. **Transcript** has no shortcut to open it.
 
-**Updates** in the workspace ⋯ menu and **Update Scarlet** beside it both open [Settings → Updates](settings.md) (2026-12-10). The menu still shows progress, a ready version or an issue. Opening Updates leaves installation to the editor.
+In the workspace header, **Update Scarlet** takes one icon beside ⋯ (2026-12-12). A progress ring leaves room for Media to show “Caching 14%” and its line. Hover or focus shows the update percentage when known. A ready update shows the green update icon in the same spot. Click to see each computer’s progress and update options. **Updates** in ⋯ still shows progress, a ready version or an issue and opens [Settings → Updates](settings.md). Opening Updates leaves installation to the editor.
 
 The workspace ⋯ menu ends with **Report a problem** after Updates, with ⌘⇧B on Mac or Ctrl+Shift+B on Windows and Linux beside it. An export or YouTube upload that stops advancing offers the [report form](report-a-problem.md) below its progress bar. Waiting for a render to start and the final mix stay quiet.
 

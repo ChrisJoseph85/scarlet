@@ -78,7 +78,6 @@ export function useUpdateMenu() {
     } else {
       title = `Scarlet updates ready on ${readyTotal} computers`;
     }
-    if (local.updating) title = `${title} · Updating here (${local.percent}%)`;
   } else if (peersRestarting) {
     tone = "busy";
     label = "Updating…";
@@ -100,6 +99,12 @@ export function useUpdateMenu() {
       title = `Preparing Scarlet updates on ${preparingPeers.length} computers`;
       showSpinner = true;
     }
+  }
+
+  // A ready update or a problem on one computer can accompany a download on another.
+  if (progress != null && (available || error || peersRestarting || local.restarting)) {
+    const where = local.updating ? "here" : `on ${preparingPeers[0]!.name}`;
+    title = `${title} · Updating ${where} (${progress}%)`;
   }
 
   return {
@@ -228,16 +233,18 @@ export function UpdateShortcut({ updates, workspace = false }: {
   if (!updates.visible || (workspace && !showMenu)) return null;
   const toneClass = tone === "ok" ? "is-ready" : tone === "warn" ? "is-warn" : "is-busy";
   if (showMenu) return <Dropdown floating align="right" width={262} label="Update Scarlet"
-    description={title} triggerClass={`update-trigger ${toneClass}`} onOpenChange={setOpen}
+    description={title} triggerTitle={workspace ? title : undefined} triggerClass={`update-trigger ${toneClass}`} onOpenChange={setOpen}
     button={<>
       {progress != null ? <UpdateProgressRing percent={progress} />
         : downloading ? <span className="update-trigger-spinner" aria-hidden="true" />
         : <Icon name="update" size={14} />}
-      <span className="update-trigger-text">
-        <span className="update-trigger-label">Update Scarlet</span>
-        {progress != null && <> <span className="update-trigger-pct">{progress}%</span></>}
-      </span>
-      <Icon name="down" size={11} />
+      {!workspace && <>
+        <span className="update-trigger-text">
+          <span className="update-trigger-label">Update Scarlet</span>
+          {progress != null && <> <span className="update-trigger-pct">{progress}%</span></>}
+        </span>
+        <Icon name="down" size={11} />
+      </>}
     </>}>
     {close => <UpdateOptions updates={updates} close={close} />}
   </Dropdown>;
