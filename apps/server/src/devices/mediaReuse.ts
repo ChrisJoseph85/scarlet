@@ -52,6 +52,7 @@ export async function receiveMediaReuse(
       [{ size: body.size, quickHash: body.quickHash, sha256: body.sha256, name: body.name }],
       signal,
     );
+    signal.throwIfAborted();
     if (!match || match.status === "missing") return { status: "missing" };
     if (match.status === "need_hash") return { status: "need_hash" };
 
@@ -111,6 +112,7 @@ export async function tryReuseRemoteMedia(
 ): Promise<TryReuseResult> {
   const { signal } = opts;
   const fp = await inspectLocalFile(links.ctx, filePath, { signal });
+  signal?.throwIfAborted();
   opts.onSize?.(fp.size);
   if (fp.size <= 0) return { reused: false };
 
@@ -136,7 +138,9 @@ export async function tryReuseRemoteMedia(
         },
         { skipOfflineMark: true },
       );
-      return await readReply<MediaReuseReply>(res);
+      const reply = await readReply<MediaReuseReply>(res);
+      signal?.throwIfAborted();
+      return reply;
     } catch (error) {
       if (signal?.aborted) throw error;
       if (!(error instanceof HttpError)) throw error;

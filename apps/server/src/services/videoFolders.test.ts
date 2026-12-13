@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,7 +10,7 @@ import { accessToken } from "../auth.js";
 import { PEER_HEADER } from "../devices/origin.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import { createTask, saveTask } from "./tasks.js";
-import { defaultVideoFolder, defaultVideoFolderFor, listFolderVideos, mirrorMovedProjectVideos, resolveFolderVideo, saveTransferredVideoToDefaultFolder, standardVideoFoldersFor } from "./videoFolders.js";
+import { defaultVideoFolder, defaultVideoFolderFor, listFolderVideos, mirrorMovedProjectVideos, resolveFolderVideo, saveTransferredVideoToDefaultFolder, standardVideoFoldersFor, writeFolderVideoMeta } from "./videoFolders.js";
 import * as copies from "./steadyCopy.js";
 
 let sandbox: string;
@@ -87,6 +88,8 @@ it("saves videos transferred from a linked computer into Scarlet's default video
   // First transfer lands in Scarlet's default video folder.
   const firstRes = await uploadRemote(clipA, "Crypto2.mp4");
   expect(firstRes.status).toBe(201);
+  const transferred = ctx.repos.projects.listMedia(project.id)[0]!;
+  if (transferred.storage !== "linked") expect(transferred.fingerprintStamp?.size).toBe((await stat(clipA)).size);
   const defFolder = defaultVideoFolder(ctx);
   expect(existsSync(join(defFolder, "Crypto2.mp4"))).toBe(true);
 
@@ -276,3 +279,54 @@ it("keeps video folder paths local to this computer and validates settings patch
   });
   expect(badRoot.status).toBe(400);
 });
+
+it("drops the old transfer hash when probing a replacement file at the same path", async () => {
+  const { ctx } = workspace;
+  const folder = defaultVideoFolder(ctx);
+  const clip = join(folder, "Interview.mp4");
+  await makeClip(clip);
+  const info = await stat(clip);
+  writeFolderVideoMeta(ctx, await realpath(clip), info.size, info.mtimeMs - 1000, { hash: "a".repeat(64), duration: 12 });
+  expect((await listFolderVideos(ctx))[0]!.hash).toBeUndefined();
+  expect((await listFolderVideos(ctx))[0]!.hash).toBeUndefined();
+});
+
+it("keeps the project file available when the optional transfer mirror cannot open its folder", async () => {
+  const { ctx } = workspace;
+  const source = join(dataDir, "arrived.mp4");
+  writeFileSync(source, "recording");
+  const gate = Promise.withResolvers<boolean>();
+  const clone = vi.spyOn(copies, "tryCloneFile").mockReturnValue(gate.promise);
+  try {
+    const result = await saveTransferredVideoToDefaultFolder(ctx, source, { name: "arrived.mp4", allowMove: false,
+      probe: { kind: "video", formatName: "mov,mp4", width: 160, height: 90, duration: 1, hasAudio: false } });
+    expect(result).toBeUndefined();
+    expect(existsSync(source)).toBe(true);
+    expect(clone).toHaveBeenCalledOnce();
+  } finally {
+    clone.mockRestore();
+    gate.resolve(false);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(existsSync(source)).toBe(true);
+    expect(readdirSync(defaultVideoFolder(ctx))).toEqual([]);
+  }
+}, 4500);
+
+it("returns discovered videos when probing duration stalls and retries the duration next time", async () => {
+  const { ctx } = workspace;
+  await makeClip(join(defaultVideoFolder(ctx), "Interview.mp4"));
+  const gate = Promise.withResolvers<never>();
+  const probe = vi.spyOn(ctx.render, "probeMedia").mockReturnValueOnce(gate.promise);
+  try {
+    const listing = await listFolderVideos(ctx);
+    expect(listing.map(v => v.name)).toEqual(["Interview.mp4"]);
+    expect(listing[0]!.duration).toBeUndefined();
+    expect(probe.mock.calls[0]?.[1]?.aborted).toBe(true);
+    gate.reject(new Error("late failure"));
+    await new Promise(resolve => setImmediate(resolve));
+    expect((await listFolderVideos(ctx))[0]!.duration).toBeGreaterThan(0);
+  } finally {
+    gate.reject(new Error("stop"));
+    probe.mockRestore();
+  }
+}, 4000);

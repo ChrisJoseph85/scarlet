@@ -1,17 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { link, lstat, mkdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { link, lstat, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, extname, isAbsolute, join, parse, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, parse, resolve } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
 import { handoffFileNames } from "@scarlet/timeline";
 import type { FolderVideoItem, VideoFolderEntry, VideoFoldersResponse } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import type { ProbeResult } from "../render/adapter.js";
-import { badRequest } from "../errors.js";
+import { ensureColumn } from "../dbMigrations.js";
+import { badRequest, HttpError } from "../errors.js";
 import { errorMessage } from "../util.js";
 import { isInsideDir, insidePrivateLibrary, samePathKey, scanVideoFolder } from "./videoFolderScan.js";
-import { isVideoFile } from "./folderMedia.js";
+import { boundedVideoAccess } from "./videoFolderAccess.js";
+import { verifiedProjectVideo } from "./verifiedProjectVideo.js";
+import { isVideoFile, VIDEO_EXTENSIONS } from "./folderMedia.js";
 import { isEditorMedia } from "./libraryMedia.js";
 import { cloneOrSteadyCopy, tryCloneFile } from "./steadyCopy.js";
 import { assertDiskSpace, IMPORT_RESERVE_BYTES } from "./diskSpace.js";
@@ -27,8 +30,11 @@ interface FolderVideoRecord {
   name: string;
   folderName: string;
   isDefaultFolder: boolean;
+  fromIndex?: boolean;
+  ownedByProject?: boolean;
   size: number;
   mtimeMs: number;
+  ctimeMs: number;
   duration?: number;
   hash?: string;
 }
@@ -59,9 +65,11 @@ function ensureMetaTable(ctx: Ctx) {
     path TEXT PRIMARY KEY,
     size INTEGER NOT NULL,
     mtime_ms REAL NOT NULL,
+    ctime_ms REAL,
     duration REAL,
     hash TEXT
   )`);
+  ensureColumn(ctx.db, "folder_video_meta", "ctime_ms", "ALTER TABLE folder_video_meta ADD COLUMN ctime_ms REAL");
   metaTablesReady.add(ctx);
 }
 
@@ -202,37 +210,39 @@ async function hashFileSha256(filePath: string, signal?: AbortSignal): Promise<s
   return hash.digest("hex");
 }
 
-function readMeta(ctx: Ctx, realPath: string, size: number, mtimeMs: number): { duration?: number; hash?: string } | undefined {
+function readMeta(ctx: Ctx, realPath: string, size: number, mtimeMs: number, ctimeMs: number): { duration?: number; hash?: string } | undefined {
   ensureMetaTable(ctx);
-  const row = ctx.db.prepare("SELECT size, mtime_ms, duration, hash FROM folder_video_meta WHERE path = ?").get(realPath) as
-    { size: number; mtime_ms: number; duration: number | null; hash: string | null } | undefined;
-  if (!row || row.size !== size || Math.abs(row.mtime_ms - mtimeMs) > 1) return undefined;
+  const row = ctx.db.prepare("SELECT size, mtime_ms, ctime_ms, duration, hash FROM folder_video_meta WHERE path = ?").get(realPath) as
+    { size: number; mtime_ms: number; ctime_ms: number | null; duration: number | null; hash: string | null } | undefined;
+  if (!row || row.size !== size || Math.abs(row.mtime_ms - mtimeMs) > 1 || (row.ctime_ms !== null && row.ctime_ms !== ctimeMs)) return undefined;
   return {
     ...(row.duration !== null && { duration: row.duration }),
     ...(row.hash && { hash: row.hash }),
   };
 }
 
-export function writeFolderVideoMeta(ctx: Ctx, realPath: string, size: number, mtimeMs: number, meta: { duration?: number; hash?: string }) {
+export function writeFolderVideoMeta(ctx: Ctx, realPath: string, size: number, mtimeMs: number, meta: { duration?: number; hash?: string; ctimeMs?: number }) {
   ensureMetaTable(ctx);
-  ctx.db.prepare(`INSERT INTO folder_video_meta (path, size, mtime_ms, duration, hash)
-    VALUES (?, ?, ?, ?, ?)
+  ctx.db.prepare(`INSERT INTO folder_video_meta (path, size, mtime_ms, ctime_ms, duration, hash)
+    VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(path) DO UPDATE SET
       size = excluded.size,
       mtime_ms = excluded.mtime_ms,
-      duration = COALESCE(excluded.duration, folder_video_meta.duration),
-      hash = COALESCE(excluded.hash, folder_video_meta.hash)`)
-    .run(realPath, size, mtimeMs, meta.duration ?? null, meta.hash ?? null);
+      ctime_ms = excluded.ctime_ms,
+      duration = COALESCE(excluded.duration, CASE WHEN size = excluded.size AND mtime_ms = excluded.mtime_ms AND ctime_ms IS excluded.ctime_ms THEN duration END),
+      hash = COALESCE(excluded.hash, CASE WHEN size = excluded.size AND mtime_ms = excluded.mtime_ms AND ctime_ms IS excluded.ctime_ms THEN hash END)`)
+    .run(realPath, size, mtimeMs, meta.ctimeMs ?? null, meta.duration ?? null, meta.hash ?? null);
 }
 
 async function findExistingByHash(ctx: Ctx, dirReal: string, size: number, hash: string, preferredName: string, signal?: AbortSignal): Promise<string | undefined> {
   ensureMetaTable(ctx);
-  const cachedRows = ctx.db.prepare("SELECT path, size, mtime_ms FROM folder_video_meta WHERE hash = ?").all(hash) as
-    Array<{ path: string; size: number; mtime_ms: number }>;
+  const cachedRows = ctx.db.prepare("SELECT path, size, mtime_ms, ctime_ms FROM folder_video_meta WHERE hash = ?").all(hash) as
+    Array<{ path: string; size: number; mtime_ms: number; ctime_ms: number | null }>;
   for (const row of cachedRows) {
     if (!isInsideDir(dirReal, row.path)) continue;
     const info = await stat(row.path).catch(() => null);
-    if (info?.isFile() && info.size === size && Math.abs(info.mtimeMs - row.mtime_ms) <= 1) {
+    if (info?.isFile() && info.size === size && Math.abs(info.mtimeMs - row.mtime_ms) <= 1 &&
+        (row.ctime_ms === null || row.ctime_ms === info.ctimeMs)) {
       return row.path;
     }
   }
@@ -244,7 +254,7 @@ async function findExistingByHash(ctx: Ctx, dirReal: string, size: number, hash:
     if (isInsideDir(dirReal, directReal)) {
       const actualHash = await hashFileSha256(directReal, signal).catch(() => undefined);
       if (actualHash === hash) {
-        writeFolderVideoMeta(ctx, directReal, directInfo.size, directInfo.mtimeMs, { hash });
+        writeFolderVideoMeta(ctx, directReal, directInfo.size, directInfo.mtimeMs, { hash, ctimeMs: directInfo.ctimeMs });
         return directReal;
       }
     }
@@ -298,28 +308,43 @@ export async function saveTransferredVideoToDefaultFolder(
   const dir = defaultVideoFolder(ctx);
   let partial: string | undefined;
   try {
-    await mkdir(dir, { recursive: true });
-    const dirReal = await realpath(dir);
-    const srcInfo = await stat(sourcePath);
-    if (!srcInfo.isFile()) return undefined;
     const cleanName = transferredVideoName(opts.name, opts.probe);
     if (!cleanName) {
       ctx.log("[media] kept a transfer in its project because the file and name could not be verified as a supported video");
       return undefined;
     }
 
-    if (opts.hash) {
-      const existing = await findExistingByHash(ctx, dirReal, srcInfo.size, opts.hash, cleanName, opts.signal);
-      if (existing) {
-        const info = await stat(existing).catch(() => null);
-        if (info) writeFolderVideoMeta(ctx, existing, info.size, info.mtimeMs, { duration: opts.probe.duration, hash: opts.hash });
-        return { path: existing, moved: false };
+    // The upload is already safe in its project. Only race optional preparation, never
+    // a move or publication that could later remove the project's only copy.
+    const staging = `.scarlet-${randomUUID()}.part`;
+    const prepared = await boundedVideoAccess(ctx, "mirror:" + staging, async signal => {
+      await mkdir(dir, { recursive: true });
+      const dirReal = await realpath(dir);
+      const srcInfo = await stat(sourcePath);
+      signal.throwIfAborted();
+      if (!srcInfo.isFile()) return;
+      if (opts.hash) {
+        const existing = await findExistingByHash(ctx, dirReal, srcInfo.size, opts.hash, cleanName, signal);
+        signal.throwIfAborted();
+        if (existing) return { existing };
       }
-    }
-
-    partial = join(dirReal, `.scarlet-${randomUUID()}.part`);
+      const target = join(dirReal, staging);
+      try {
+        const cloned = await tryCloneFile(sourcePath, target, signal);
+        signal.throwIfAborted();
+        return { target, dirReal, cloned };
+      } catch (error) {
+        await rm(target, { force: true }).catch(() => {});
+        throw error;
+      }
+    }, { signal: opts.signal });
+    if (!prepared) return undefined;
+    if (prepared.existing) return { path: prepared.existing, moved: false };
+    const { dirReal, cloned, target } = prepared;
+    if (!dirReal || !target) return undefined;
+    partial = target;
+    opts.signal?.throwIfAborted();
     let moved = false;
-    const cloned = await tryCloneFile(sourcePath, partial, opts.signal);
     if (!cloned) {
       const copy = {
         clone: async () => false, // Already tried above, before considering a move.
@@ -349,6 +374,7 @@ export async function saveTransferredVideoToDefaultFolder(
     const savedReal = await realpath(savedPath).catch(() => savedPath);
     const savedInfo = await stat(savedReal);
     writeFolderVideoMeta(ctx, savedReal, savedInfo.size, savedInfo.mtimeMs, {
+      ctimeMs: savedInfo.ctimeMs,
       duration: opts.probe.duration,
       hash: opts.hash,
     });
@@ -419,38 +445,79 @@ export async function allowedVideoFolderRoots(ctx: Ctx): Promise<AllowedVideoFol
   return roots;
 }
 
-/**
- * List video files inside Scarlet's default video folder and any additional folders enabled in Settings.
- * Never returns filesystem paths; each file receives an opaque id (`fv_...`) validated on access.
- */
+/** Directory enumeration can stall while individual metadata lookups still work.
+ * Only restore direct, previously indexed transfers, never arbitrary project rows. */
+async function indexedTransfers(ctx: Ctx, root: AllowedVideoFolderRoot, signal: AbortSignal) {
+  const records: FolderVideoRecord[] = [];
+  if (!root.isDefaultFolder || !hasFolderMetaTable(ctx)) return records;
+  ensureMetaTable(ctx);
+  const rows = ctx.db.prepare(`SELECT path, size, mtime_ms, ctime_ms, duration, hash FROM folder_video_meta
+    WHERE hash IS NOT NULL ORDER BY mtime_ms DESC`).all() as
+    { path: string; size: number; mtime_ms: number; ctime_ms: number | null; duration: number | null; hash: string }[];
+  for (const row of rows) {
+    signal.throwIfAborted();
+    const name = basename(row.path);
+    if (dirname(row.path) !== root.realPath || name.startsWith(".") ||
+        !VIDEO_EXTENSIONS.has(extname(name).toLowerCase()) || !/^[a-f0-9]{64}$/.test(row.hash)) continue;
+    const info = await lstat(row.path).catch(() => null);
+    if (!info?.isFile() || info.size !== row.size || Math.abs(info.mtimeMs - row.mtime_ms) > 1 ||
+        (row.ctime_ms !== null && row.ctime_ms !== info.ctimeMs)) continue;
+    records.push({
+      id: folderVideoId(row.path), name, path: row.path, folderName: root.name, isDefaultFolder: true,
+      fromIndex: true, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, hash: row.hash,
+      ...(row.duration && row.duration > 0 ? { duration: row.duration } : {}),
+    });
+    if (records.length >= MAX_VIDEOS) break;
+  }
+  return records;
+}
+
+async function scanRoot(ctx: Ctx, root: AllowedVideoFolderRoot, libraryReal: string, signal: AbortSignal) {
+  const records: FolderVideoRecord[] = [];
+  for await (const { name, realPath, info } of scanVideoFolder(root.realPath, libraryReal, signal)) {
+    signal.throwIfAborted();
+    if (!(await isVideoFile(realPath))) continue;
+    signal.throwIfAborted();
+    const cached = readMeta(ctx, realPath, info.size, info.mtimeMs, info.ctimeMs);
+    records.push({
+      id: folderVideoId(realPath), path: realPath, name, folderName: root.name, isDefaultFolder: root.isDefaultFolder,
+      size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs,
+      ...(cached?.duration !== undefined && cached.duration >= 0 && { duration: cached.duration }),
+      ...(cached?.hash && { hash: cached.hash }),
+    });
+    if (records.length >= MAX_VIDEOS) break;
+  }
+  return records;
+}
+
+export const folderUnavailable = () => new HttpError(503, "video_folder_unavailable",
+  "Scarlet couldn’t read the video folder on that computer. Try again in a moment.");
+
+/** Never send local paths over the link. A blocked folder must not hold up the other folders. */
 export async function listFolderVideos(
   ctx: Ctx,
-  opts: { signal?: AbortSignal; probeMissing?: boolean } = {},
+  opts: { signal?: AbortSignal; probeMissing?: boolean; onUnavailable?: () => void } = {},
 ): Promise<FolderVideoItem[]> {
-  const roots = await allowedVideoFolderRoots(ctx);
+  const roots = await boundedVideoAccess(ctx, "video-roots:" + JSON.stringify(ctx.settings().remoteVideoFolders),
+    () => allowedVideoFolderRoots(ctx), { signal: opts.signal, metadataOnly: true });
+  if (!roots) { opts.onUnavailable?.(); return []; }
   const libraryReal = await realpath(ctx.paths.root).catch(() => ctx.paths.root);
   const seenFiles = new Set<string>();
   const records: FolderVideoRecord[] = [];
-
   for (const root of roots) {
-    opts.signal?.throwIfAborted();
     if (records.length >= MAX_VIDEOS) break;
-    for await (const { name, realPath, info } of scanVideoFolder(root.realPath, libraryReal, opts.signal)) {
-      const key = samePathKey(realPath);
-      if (seenFiles.has(key) || !(await isVideoFile(realPath))) continue;
-      seenFiles.add(key);
-      const cached = readMeta(ctx, realPath, info.size, info.mtimeMs);
-      records.push({
-        id: folderVideoId(realPath),
-        path: realPath,
-        name,
-        folderName: root.name,
-        isDefaultFolder: root.isDefaultFolder,
-        size: info.size,
-        mtimeMs: info.mtimeMs,
-        ...(cached?.duration !== undefined && cached.duration >= 0 && { duration: cached.duration }),
-        ...(cached?.hash && { hash: cached.hash }),
-      });
+    const key = JSON.stringify([root.realPath, root.name, root.isDefaultFolder]);
+    let scanned = await boundedVideoAccess(ctx, "scan:" + key, signal => scanRoot(ctx, root, libraryReal, signal), opts);
+    if (!scanned) {
+      opts.onUnavailable?.();
+      scanned = await boundedVideoAccess(ctx, "index:" + key, signal => indexedTransfers(ctx, root, signal),
+        { signal: opts.signal, metadataOnly: true });
+    }
+    for (const record of scanned ?? []) {
+      const file = samePathKey(record.path);
+      if (seenFiles.has(file)) continue;
+      seenFiles.add(file);
+      records.push({ ...record });
       if (records.length >= MAX_VIDEOS) break;
     }
   }
@@ -461,25 +528,28 @@ export async function listFolderVideos(
   // Probe durations for a bounded batch of uncached videos so listings stay snappy.
   if (opts.probeMissing !== false) {
     const deadline = Date.now() + PROBE_BUDGET_MS;
-    const uncached = records.filter(r => readMeta(ctx, r.path, r.size, r.mtimeMs)?.duration === undefined).slice(0, PROBE_MAX_NEW);
+    const uncached = records.filter(r => !r.fromIndex && readMeta(ctx, r.path, r.size, r.mtimeMs, r.ctimeMs)?.duration === undefined).slice(0, PROBE_MAX_NEW);
     let cursor = 0;
     const worker = async () => {
       while (cursor < uncached.length && Date.now() < deadline && !opts.signal?.aborted) {
         const rec = uncached[cursor++]!;
         try {
-          const probed = await ctx.render.probeMedia(rec.path, opts.signal);
+          const probed = await boundedVideoAccess(ctx, "probe:" + JSON.stringify([rec.path, rec.mtimeMs, rec.size]),
+            signal => ctx.render.probeMedia(rec.path, signal), { signal: opts.signal, timeoutMs: deadline - Date.now() });
+          if (!probed) continue;
           const dur = probed.duration > 0 ? probed.duration : -1;
-          writeFolderVideoMeta(ctx, rec.path, rec.size, rec.mtimeMs, { duration: dur });
+          writeFolderVideoMeta(ctx, rec.path, rec.size, rec.mtimeMs, { ctimeMs: rec.ctimeMs, duration: dur });
           if (dur > 0) rec.duration = dur;
         } catch {
           if (opts.signal?.aborted) return;
-          writeFolderVideoMeta(ctx, rec.path, rec.size, rec.mtimeMs, { duration: -1 });
+          writeFolderVideoMeta(ctx, rec.path, rec.size, rec.mtimeMs, { ctimeMs: rec.ctimeMs, duration: -1 });
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, uncached.length) }, () => worker()));
   }
 
+  opts.signal?.throwIfAborted();
   const registry = registryFor(ctx);
   registry.clear();
   for (const rec of records) registry.set(rec.id, rec);
@@ -500,32 +570,64 @@ export async function listFolderVideos(
  * Resolve an opaque folder video id (`fv_...`) back to a verified local video file inside a currently allowed folder.
  * Re-validates the allowed-folder boundary on every call so disabling a folder immediately revokes access.
  */
-export async function resolveFolderVideo(ctx: Ctx, id: string, signal?: AbortSignal): Promise<FolderVideoRecord | undefined> {
+export async function selectedFolderVideo(ctx: Ctx, id: string, signal?: AbortSignal): Promise<FolderVideoRecord | undefined> {
   if (!/^fv_[0-9a-f]{24}$/.test(id)) return undefined;
   let rec = registryFor(ctx).get(id);
   if (!rec) {
     await listFolderVideos(ctx, { signal, probeMissing: false });
     rec = registryFor(ctx).get(id);
   }
-  if (!rec) return undefined;
+  return rec && validateSelection(ctx, rec, signal);
+}
 
-  const realPath = await realpath(rec.path).catch(() => null);
-  if (!realPath) return undefined;
-  const info = await stat(realPath).catch(() => null);
-  if (!info?.isFile()) return undefined;
-  if (!(await isVideoFile(realPath))) return undefined;
+/** Check actual readability before using a selection, including when a queued transfer resumes. */
+export async function resolveFolderVideo(ctx: Ctx, id: string, signal?: AbortSignal): Promise<FolderVideoRecord | undefined> {
+  const shared = await selectedFolderVideo(ctx, id, signal);
+  if (!shared) return;
+  const { path, isDefaultFolder } = shared;
+  const readable = () => boundedVideoAccess(ctx, "open:" + path, async () => {
+    const handle = await open(path, "r").catch(() => null);
+    if (!handle) return false;
+    await handle.close();
+    return true;
+  }, { signal });
 
-  const roots = await allowedVideoFolderRoots(ctx);
-  const libraryReal = await realpath(ctx.paths.root).catch(() => ctx.paths.root);
-  const matchedRoot = roots.find(r => isInsideDir(r.realPath, realPath) && !insidePrivateLibrary(r.realPath, libraryReal, realPath));
-  if (!matchedRoot) return undefined;
+  // For a live listing, prefer the original. If directory enumeration already
+  // timed out, try the verified copy first so previews don't exhaust file workers.
+  if (!shared.fromIndex) {
+    const opened = await readable();
+    if (opened) return shared;
+    if (opened === false) return;
+  }
+  if (isDefaultFolder && shared.hash) {
+    const copy = await verifiedProjectVideo(ctx, shared.hash, shared.size, signal);
+    if (copy) {
+      const current = await validateSelection(ctx, shared, signal);
+      if (!current?.isDefaultFolder || current.hash !== shared.hash) return;
+      return { ...current, path: copy, ownedByProject: true };
+    }
+  }
+  if (shared.fromIndex && await readable()) return shared;
+  throw folderUnavailable();
+}
 
-  return {
-    ...rec,
-    path: realPath,
-    size: info.size,
-    mtimeMs: info.mtimeMs,
-    folderName: matchedRoot.name,
-    isDefaultFolder: matchedRoot.isDefaultFolder,
-  };
+async function validateSelection(ctx: Ctx, rec: FolderVideoRecord, signal?: AbortSignal) {
+  const result = await boundedVideoAccess(ctx, "selection:" + JSON.stringify([rec.id, ctx.settings().remoteVideoFolders]), async () => {
+    const path = await realpath(rec.path).catch(() => null);
+    if (!path || path !== rec.path) return null;
+    const info = await stat(path).catch(() => null);
+    if (!info?.isFile() || !(await isVideoFile(path))) return null;
+    const roots = await allowedVideoFolderRoots(ctx);
+    const library = await realpath(ctx.paths.root).catch(() => ctx.paths.root);
+    const root = roots.find(r => isInsideDir(r.realPath, path) && !insidePrivateLibrary(r.realPath, library, path));
+    if (!root) return null;
+    return { root, info };
+  }, { signal, metadataOnly: extname(rec.path).toLowerCase() !== ".ts" });
+  if (result === undefined) throw folderUnavailable();
+  if (!result) return;
+  const { info, root } = result;
+  const hash = readMeta(ctx, rec.path, info.size, info.mtimeMs, info.ctimeMs)?.hash;
+  if (rec.fromIndex && (!root.isDefaultFolder || !hash || hash !== rec.hash ||
+      info.size !== rec.size || info.mtimeMs !== rec.mtimeMs || info.ctimeMs !== rec.ctimeMs)) return;
+  return { ...rec, hash, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, folderName: root.name, isDefaultFolder: root.isDefaultFolder };
 }

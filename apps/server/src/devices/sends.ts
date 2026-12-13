@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { FileSend, FileSendItem, FileSendPhase } from "@scarlet/shared";
 import { engineIsAlive } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
+import { resolveFolderVideo, selectedFolderVideo } from "../services/videoFolders.js";
 import type { Announced } from "./arrivals.js";
 import { Id } from "./files.js";
 import { hashFileSlice, RESUME_CHECK_BYTES } from "./incomingSends.js";
@@ -82,6 +83,8 @@ interface Item {
   approval?: TransferApproval | "editor";
   /** Only for videos requested by the destination. A managed file's disk name isn't the editor's filename. */
   video?: RequestedVideo;
+  /** A verified project copy can stand in for this exact shared transfer. */
+  folderHash?: string;
   name?: string;
   importId: string;
   size: number;
@@ -234,6 +237,16 @@ export class FileSends {
     // A large library selection must not open thousands of file handles or start concurrent folder rescans.
     for (const video of videos) {
       signal.throwIfAborted();
+      if (video.source === "folder") {
+        // Only validate the shared selection here. Hashing a large duplicate can
+        // outlast the peer's 20-second setup request, so do that in the queued send.
+        const selected = await selectedFolderVideo(this.links.ctx, video.id, signal);
+        if (!selected) throw notFound("Video on the other computer");
+        items.push({ source: selected.path, video, name: selected.name, importId: video.importId,
+          size: selected.size, mtimeMs: selected.mtimeMs, sent: 0,
+          ...(selected.isDefaultFolder && selected.hash && { folderHash: selected.hash }) });
+        continue;
+      }
       const { path, name } = await requestedVideo(this.links.ctx, video, signal);
       const info = await regularFile(path);
       items.push({ source: path, video, name, importId: video.importId, size: info.size, mtimeMs: info.mtimeMs, sent: 0 });
@@ -243,6 +256,7 @@ export class FileSends {
       WHERE json_extract(s.job,'$.destination')=? AND json_extract(s.job,'$.projectId')=?`).all(peer, projectId) as { id: string }[];
     const queued = new Set(rows.map(r => r.id));
     const pending = items.filter(item => !queued.has(item.importId));
+    signal.throwIfAborted();
     if (pending.length) await this.queue(peer, projectId, pending);
     return { sends: this.list(peer).filter(send => send.projectId === projectId) };
   }
@@ -492,8 +506,26 @@ export class FileSends {
     const signal = AbortSignal.any([job.controller.signal, attempt.signal]);
     if (item.video) {
       // A permission or library entry may have changed while the send was paused or waiting for its peer.
-      const current = await requestedVideo(this.links.ctx, item.video, signal).catch(() => undefined);
-      if (current?.path !== item.source) throw badRequest("video_unavailable", "This video is no longer shared.");
+      job.phase = "checking";
+      if (item.video.source === "folder") {
+        const current = await resolveFolderVideo(this.links.ctx, item.video.id, signal);
+        signal.throwIfAborted();
+        if (!current) throw badRequest("video_unavailable", "This video is no longer shared.");
+        if (current.path !== item.source) {
+          if (!item.folderHash || !current.ownedByProject || current.hash !== item.folderHash ||
+              current.size !== item.size || item.sent) throw fileChanged();
+          // A verified duplicate can have a different timestamp. Bind retries to
+          // the chosen file before sending the first byte.
+          const copy = await regularFile(current.path);
+          if (copy.size !== current.size) throw fileChanged();
+          item.source = current.path;
+          item.mtimeMs = copy.mtimeMs;
+        }
+      } else {
+        const current = await requestedVideo(this.links.ctx, item.video, signal).catch(() => undefined);
+        signal.throwIfAborted();
+        if (current?.path !== item.source) throw badRequest("video_unavailable", "This video is no longer shared.");
+      }
     }
     const link = isLink(item.source);
     // Older queued files did not record who chose them. Never silently resume an unverified local read.

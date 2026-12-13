@@ -3497,3 +3497,37 @@ it("rechecks an approved file on queued reads, before completion and after unpai
   await laptop.links.remove(studio.links.id, true);
   expect(laptop.ctx.db.prepare("SELECT 1 FROM transfer_grants").all()).toEqual([]);
 }, 30000);
+
+it("queues a linked folder copy before checking a large private duplicate and sends only the verified bytes", async () => {
+  const { laptop, studio } = await paired();
+  const { ffmpeg } = await import("../render/ffmpeg.js");
+  const folders = await import("../services/videoFolders.js");
+  const { project } = await laptop.client.createProject({ name: "Recut" });
+  const folder = defaultVideoFolder(studio.ctx);
+  await mkdir(folder, { recursive: true });
+  const source = join(folder, "Take.mp4");
+  await ffmpeg(["-f", "lavfi", "-i", "color=blue:size=160x90:d=1", "-c:v", "libx264", "-y", source]);
+  const bytes = await readFile(source);
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const info = await stat(source);
+  folders.writeFolderVideoMeta(studio.ctx, await realpath(source), info.size, info.mtimeMs, { hash, ctimeMs: info.ctimeMs, duration: 1 });
+  const listing = await laptop.remote(studio.links).libraryMedia();
+  const video = { source: "folder", id: listing.folderVideos![0]!.id, importId: crypto.randomUUID() };
+  const copy = join(studio.root, "duplicate.mp4");
+  await writeFile(copy, bytes);
+  const gate = Promise.withResolvers<void>();
+  const resolve = folders.resolveFolderVideo;
+  const verification = vi.spyOn(folders, "resolveFolderVideo").mockImplementation(async (...args) => {
+    const original = await resolve(...args);
+    await gate.promise;
+    return original && { ...original, path: copy, ownedByProject: true };
+  });
+  const reply = deviceRequest(laptop, "/receive", "POST", { source: studio.links.id, projectId: project.id, videos: [video] });
+  try {
+    await vi.waitFor(() => expect(verification).toHaveBeenCalled(), { timeout: 3000 });
+    await vi.waitFor(() => expect(studio.links.sends.list()).toHaveLength(1), { timeout: 1500 });
+    expect((await reply).status).toBe(202);
+    expect(laptop.ctx.repos.projects.importedMedia(project.id, video.importId)).toBeFalsy();
+  } finally { gate.resolve(); await reply; }
+  await vi.waitFor(() => expect(laptop.ctx.repos.projects.importedMedia(project.id, video.importId)?.hash).toBe(hash), { timeout: 10_000 });
+});

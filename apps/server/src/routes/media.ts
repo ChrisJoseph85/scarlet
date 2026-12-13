@@ -388,7 +388,7 @@ export function mediaRoutes(ctx: Ctx) {
       if (!found) throw notFound("video");
       sourcePath = found.path;
       sourceName = sourceName ?? found.name;
-      forceLibraryCopy = false;
+      forceLibraryCopy = Boolean(found.ownedByProject);
       hideSourcePath = true;
     }
     const source = sourcePath ? ({ type: "path", path: sourcePath, importId } as const) : ({ type: "url", url: body.url!, importId, signal: c.req.raw.signal } as const);

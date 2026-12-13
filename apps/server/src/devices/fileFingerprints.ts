@@ -69,12 +69,13 @@ export function verifiedAssetHash(
     : undefined;
 }
 
-/** Folder records have size and modification time but no change time. */
+/** Older folder records have no change time. New records also guard against preserved modification times. */
 export function verifiedFolderHash(
-  row: { size: number; mtime_ms: number; hash: string | null },
+  row: { size: number; mtime_ms: number; ctime_ms?: number | null; hash: string | null },
   info: FileStamp,
 ): string | undefined {
-  return row.size === info.size && sameTransferTime(row.mtime_ms, info.mtimeMs) && isValidSha256(row.hash)
+  return row.size === info.size && sameTransferTime(row.mtime_ms, info.mtimeMs) &&
+    (row.ctime_ms == null || row.ctime_ms === info.ctimeMs) && isValidSha256(row.hash)
     ? row.hash
     : undefined;
 }
@@ -180,7 +181,7 @@ function readKnownLocalSha256(
   if (cached?.sha256) return cached.sha256;
 
   if (hasFolderMetaTable(ctx)) {
-    const folderRow = ctx.db.prepare("SELECT size, mtime_ms, hash FROM folder_video_meta WHERE path = ?").get(realPath) as
+    const folderRow = ctx.db.prepare("SELECT * FROM folder_video_meta WHERE path = ?").get(realPath) as
       { size: number; mtime_ms: number; hash: string | null } | undefined;
     const hash = folderRow && verifiedFolderHash(folderRow, info);
     if (hash) return hash;
