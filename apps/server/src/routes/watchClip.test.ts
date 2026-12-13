@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { probeMedia } from "@scarlet/render";
+import { probeMedia, probeToAssetFields } from "@scarlet/render";
 import type { EditAudioResult, WatchClipResult } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, timelineFromKeepRanges, type MediaAsset, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
@@ -96,6 +96,38 @@ it("returns the requested edited sound right to both edges, without rendering a 
     const file = join(ctx.paths.renders(project.id), render.path!);
     expect((await probeMedia(file)).hasVideo).toBe(false);
   }
+});
+
+it("watches a finished source checkpoint with the original sound and falls back outside its range", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const root = ctx.paths.media(project.id), file = join(root, "camera.mp4");
+  // The original is black with sound. Only the second video-only checkpoint is published, marked white.
+  await ffmpeg(["-f", "lavfi", "-i", "color=black:s=640x360:r=30000/1001:d=40",
+    "-f", "lavfi", "-i", "sine=duration=40", "-c:v", "libx264", "-c:a", "aac", file]);
+  const probe = await probeMedia(file);
+  const media: MediaAsset = { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
+    ...probeToAssetFields(probe), previewClock: probe.previewClock };
+  ctx.repos.projects.putMedia(project.id, media, "ready");
+  const { local } = await previews.previewIdentity(root, media);
+  const dir = join(previews.sourceCheckpointDir(ctx.paths.proxies(project.id), local, ""), "libx264-360");
+  mkdirSync(dir, { recursive: true });
+  await ffmpeg(["-f", "lavfi", "-i", "color=white:s=640x360:r=30000/1001:d=5", "-c:v", "libx264", join(dir, "1.mp4")]);
+  const watch = async (from: number) => {
+    const clip = await clipOf({ mediaId: media.id, from, to: from + 1 });
+    const out = join(directory, `watch-${from}.mp4`);
+    writeFileSync(out, Buffer.from(clip.mp4, "base64"));
+    expect(await probeMedia(out)).toMatchObject({ hasAudio: true, videoFrameCount: 5 });
+    const pixel = await ffmpeg(["-i", out, "-frames:v", "1", "-vf", "crop=16:16,scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"]);
+    return pixel[0]!;
+  };
+  expect(await watch(31)).toBeGreaterThan(240);
+  expect(await watch(29.5)).toBeLessThan(10);
+  // This checkpoint is shorter than it should be and cannot supply the last half second.
+  expect(await watch(34.5)).toBeLessThan(10);
+  // The final copy can finish and remove the checkpoints between lookup and decode.
+  vi.spyOn(previews, "previewCopyByTime").mockResolvedValueOnce({ file: join(dir, "gone.mp4"), start: 30 });
+  expect(await watch(32)).toBeLessThan(10);
 });
 
 it("makes a watch clip of the edit from its playback sections until the recordings have preview copies, then from the copies", async () => {

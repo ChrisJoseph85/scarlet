@@ -119,7 +119,11 @@ export interface RenderAdapter {
     still?: boolean;
     /** Only this area of the picture, as fractions of it, and labelled percent lines over it. */
     area?: [number, number, number, number]; grid?: { width: number; height: number } }): Promise<Buffer>;
-  makeProxy(input: string, output: string, opts: { height?: number; audioTrack?: MediaAsset["audioTrack"]; checkpointDir?: string; takePriorityTime?: () => number | undefined; range?: TimeRange; hwaccel?: RenderOptions["hwaccel"]; preserveAlpha?: boolean; signal?: AbortSignal; onProgress?: (p: number) => void; onFallback?: (stage: "decode" | "encode") => void }): Promise<void>;
+  makeProxy(input: string, output: string, opts: {
+    height?: number; audioTrack?: MediaAsset["audioTrack"]; checkpointDir?: string; checkpointConcurrency?: number;
+    takePriorityTime?: () => number | undefined; range?: TimeRange; hwaccel?: RenderOptions["hwaccel"];
+    preserveAlpha?: boolean; signal?: AbortSignal; onProgress?: (p: number) => void; onFallback?: (stage: "decode" | "encode") => void;
+  }): Promise<void>;
   /** True when footage proxies can be encoded on the GPU. The fallback adapter never can. */
   hardwareProxies?(hwaccel: RenderOptions["hwaccel"]): Promise<boolean>;
   renderRange(project: Project, timeline: Timeline, range: TimeRange, outputPath: string, opts: RenderOptions): Promise<void>;

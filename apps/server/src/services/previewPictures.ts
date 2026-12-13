@@ -6,6 +6,7 @@ import {
   sha256,
   SOURCE_PREVIEW_SECONDS,
   type MediaAsset,
+  type TimeRange,
 } from "@scarlet/timeline";
 
 async function sourceStamp(file: string, asset: MediaAsset) {
@@ -52,19 +53,21 @@ export const sourceCheckpointDir = (root: string, local: string, suffix: string)
 
 /** FFmpeg seeks relative to the container. A fractional-rate chunk's first
  * picture can be one frame later than the start of its audio. */
-async function clockedPicture(mediaRoot: string, asset: MediaAsset, file: string, chunkStart: number | undefined, minimumHeight: number, signal?: AbortSignal, legacyFull = false) {
+async function clockedPicture(mediaRoot: string, asset: MediaAsset, file: string, chunk: { start: number; through?: number } | undefined, minimumHeight: number, signal?: AbortSignal, legacyFull = false) {
   if (!asset.fps) return;
   try {
     const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal, imported: asset }), probeMedia(file, { signal })]);
     if (Boolean(source.hasAlpha) !== Boolean(proxy.hasAlpha) || (source.hasAlpha && asset.kind !== "graphic") ||
         source.videoStreamCount !== 1 || source.videoStart === undefined || Math.abs(source.fps - asset.fps) > 1e-6) return;
-    const expectedStart = chunkStart === undefined ? source.videoStart : 0;
+    const expectedStart = chunk ? 0 : source.videoStart;
     if (proxy.videoStart === undefined || Math.abs(proxy.videoStart - expectedStart) > 1 / source.fps + 1e-6) return;
     if (proxy.height < minimumHeight || source.width !== asset.width || source.height !== asset.height ||
         Math.abs(source.width * proxy.height / source.height - proxy.width) > 2) return;
     const steady = !!source.previewClock && !!proxy.previewClock && Math.abs(source.fps - proxy.fps) <= 1e-6;
-    if (chunkStart !== undefined) {
+    if (chunk) {
       if (!steady || source.previewClock!.startPts !== 0 || source.videoStart !== 0) return;
+      // A short but readable part can otherwise produce a clip whose sound outlasts its picture.
+      if (chunk.through !== undefined && chunk.start + (proxy.videoDuration ?? proxy.duration) + 1e-6 < chunk.through) return;
     } else if (legacyFull) {
       if (!steady) return;
       // Padding can replace the last picture and leave the count unchanged. A one-to-one
@@ -82,8 +85,26 @@ async function clockedPicture(mediaRoot: string, asset: MediaAsset, file: string
       if (Math.abs(length(proxy) - length(source)) > 2 / source.fps + 1e-6) return;
       if (source.videoFrameCount && proxy.videoFrameCount && Math.abs(source.videoFrameCount - proxy.videoFrameCount) > 2) return;
     }
-    return { file, start: (chunkStart ?? source.videoStart) - proxy.videoStart };
+    return { file, start: (chunk?.start ?? source.videoStart) - proxy.videoStart };
   } catch { signal?.throwIfAborted(); return; }
+}
+
+function alignedClock(asset: MediaAsset) {
+  const rate = asset.previewClock?.frameRate?.split("/").map(Number);
+  return !!asset.fps && !!rate?.[0] && !!rate[1] && Math.abs(rate[0] / rate[1] - asset.fps) <= 1e-6 && asset.previewClock?.startPts === 0;
+}
+
+/** Only one complete checkpoint on the recording's picture clock may supply a requested range. */
+async function checkpointPicture(mediaRoot: string, asset: MediaAsset, local: string, minimumHeight: number, range: TimeRange, signal?: AbortSignal) {
+  if (!asset.fps || !asset.duration || asset.duration <= 30) return;
+  const root = join(dirname(mediaRoot), "proxies");
+  for (const { height, suffix } of fullProxyVariants(root, [local], asset.height, asset.width)) {
+    if (height < minimumHeight) continue;
+    const part = await proxyCheckpoint(sourceCheckpointDir(root, local, suffix), height, asset.fps, range.start, range.end);
+    if (!part) continue;
+    const picture = await clockedPicture(mediaRoot, asset, part.file, { start: part.start, through: range.end }, minimumHeight, signal);
+    if (picture) return picture;
+  }
 }
 
 /** Reuse an older complete encode only when its picture clock and frame count still match. */
@@ -102,10 +123,10 @@ export async function legacyFullPicture(mediaRoot: string, asset: MediaAsset, ke
  * A recording's whole preview copy, for a reading that takes pictures by their time: what is on screen a few times a
  * second, not which frame it is. The copy keeps each picture's own timestamp (`-fps_mode passthrough`), so the picture
  * at a second of it is the one at that second of the original, whether or not the recording's frame rate is steady.
- * Unlike `previewPictures`, this skips sub-range chunks and asset dimension checks, and only checks that the copy is
- * this file's (its name is bound to the file), starts within a frame of it and is as long to within two.
+ * A caller that supplies a bounded picture range can also use a finished checkpoint on a verified steady clock.
+ * Callers that need the whole recording or its sound leave the range out.
  */
-export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, minimumHeight: number, signal?: AbortSignal) {
+export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, minimumHeight: number, signal?: AbortSignal, range?: TimeRange) {
   if (asset.hasAlpha !== false || !asset.fps || !asset.height) return;
   const { local, shared, present } = await previewIdentity(mediaRoot, asset);
   if (!present || (asset.fingerprintStamp && !shared)) return;
@@ -122,6 +143,7 @@ export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, mi
       return { file, start: source.videoStart - proxy.videoStart };
     } catch { signal?.throwIfAborted(); }
   }
+  if (range && alignedClock(asset)) return checkpointPicture(mediaRoot, asset, local, minimumHeight, range, signal);
 }
 
 /** Some screen recordings have no seek index. Reading four seconds of sound halfway through
@@ -182,26 +204,9 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
     if (alphaGraphic) return;
     const legacy = await legacyFullPicture(mediaRoot, asset, legacyKeys, minimumHeight, frame?.signal);
     if (legacy || stretched) return legacy;
-    const stream = asset.previewClock,
-      rate = stream?.frameRate?.split("/").map(Number);
-    if (
-      !rate ||
-      !rate[0] ||
-      !rate[1] ||
-      Math.abs(rate[0] / rate[1] - asset.fps) > 1e-6 ||
-      stream?.startPts !== 0
-    )
-      return;
-    if (asset.duration && asset.duration > 30) {
-      for (const { height, suffix } of fullProxyVariants(root, [local], asset.height, asset.width)) {
-        if (height < minimumHeight) continue;
-        const part = await proxyCheckpoint(sourceCheckpointDir(root, local, suffix), height, asset.fps, from, to);
-        if (part) {
-          const picture = await clockedPicture(mediaRoot, asset, part.file, part.start, minimumHeight, frame?.signal);
-          if (picture) return picture;
-        }
-      }
-    }
+    if (!alignedClock(asset)) return;
+    const part = await checkpointPicture(mediaRoot, asset, local, minimumHeight, { start: from, end: to }, frame?.signal);
+    if (part) return part;
     const index = Math.floor(from / SOURCE_PREVIEW_SECONDS), start = index * SOURCE_PREVIEW_SECONDS;
     if (to > start + SOURCE_PREVIEW_SECONDS + 0.000001 || previewPixelHeight(asset, 480) < minimumHeight) return;
     // An eight-second boundary rarely lands on a 30000/1001 picture frame.
@@ -210,7 +215,7 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
       for (const key of keys) {
         const file = join(root, "source-" + key, `v1-${height}-${index}.mp4`);
         if ((await stat(file).catch(() => null))?.size)
-          return clockedPicture(mediaRoot, asset, file, Math.ceil(start * asset.fps - 1e-7) / asset.fps, minimumHeight, frame?.signal);
+          return clockedPicture(mediaRoot, asset, file, { start: Math.ceil(start * asset.fps - 1e-7) / asset.fps }, minimumHeight, frame?.signal);
       }
     }
   };

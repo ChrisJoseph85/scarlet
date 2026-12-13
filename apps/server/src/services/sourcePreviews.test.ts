@@ -507,3 +507,14 @@ it.each(["automatic", "requested"])("keeps a replacement cache when the track ch
     expect(ctx.db.prepare("SELECT media_id FROM source_cache_requests").all()).toEqual([]);
   });
 });
+
+it("doesn't multiply extra hardware sessions when the editor opens a second uncached recording", () =>
+  withVideos({}, {}, async engine => {
+    const capacity = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 6, burst: 2, lowMemory: false });
+    onTestFinished(() => capacity.mockRestore());
+    for (const id of ["first", "second"]) {
+      await engine.api("POST", "/media/" + id + "/playback-cache");
+      await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(id === "first" ? 1 : 2));
+    }
+    expect(engine.encode.mock.calls.map(([, , opts]) => opts.checkpointConcurrency)).toEqual([3, 1]);
+  }));
