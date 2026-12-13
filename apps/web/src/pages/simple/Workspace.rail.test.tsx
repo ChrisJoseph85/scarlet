@@ -975,9 +975,9 @@ describe("the workspace and its column of edits", () => {
     const { data } = setupReview();
     const change = data.changes.find(c => c.id === "chg_approved_2")!;
     const edits = [
-      { changeId: change.id, spot: 0, label: "Intro", range: { start: 1, end: 3 }, previous: [] },
-      { changeId: change.id, spot: 1, label: "Pause", range: { start: 6, end: 8 }, previous: [], check: "Check the pause." },
-      { changeId: change.id, spot: 2, label: "Wrap", range: { start: 11, end: 13 }, previous: [] },
+      { changeId: change.id, spot: 0, label: "Intro", kind: "zoom" as const, range: { start: 1, end: 3 }, previous: [] },
+      { changeId: change.id, spot: 1, label: "Pause", kind: "cut" as const, range: { start: 6, end: 8 }, previous: [], check: "Check the pause." },
+      { changeId: change.id, spot: 2, label: "Wrap", kind: "broll" as const, range: { start: 11, end: 13 }, previous: [] },
     ];
     vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => ({
       version: data.project.head!, edits: id === change.id ? edits : [],
@@ -991,16 +991,16 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!.click());
     const done = container.querySelector('.review-sec-body[aria-label="Done"]')!;
-    // Safe edits (even one previously kept) stay "Applied"; only the reviewed edit says "Kept".
+    // All three show the edit kind. Only the reviewed edit says "Kept".
     expect([...done.querySelectorAll(".review-poster-meta")].map(m => m.textContent))
-      .toEqual(["0:01 · Applied", "0:06 · Kept", "0:11 · Applied"]);
+      .toEqual(["0:01 · Zoom", "0:06 · Cut · Kept", "0:11 · B-roll"]);
     // Done rows never show Unkeep, and safe edits carry no "Kept" metadata.
     const doneItems = [...done.querySelectorAll<HTMLLIElement>("ol > li")];
     expect(done.querySelector(".simple-unkeep")).toBeNull();
     expect(doneItems[2]!.querySelector("button.simple-edit")?.getAttribute("data-row-meta") ?? "").not.toContain("Kept");
 
     await act(async () => done.querySelector<HTMLButtonElement>("button.simple-edit")!.click());
-    // Neither safe Applied edits nor already-Kept edits offer Keep; Kept edits show a quiet "Kept" label where Keep was.
+    // Only the reviewed edit shows "Kept" where Keep was.
     const keep = () => container.querySelector('.edit-card [data-log-control="keep-edit"]');
     const kept = () => container.querySelector(".edit-card .edit-card-kept")?.textContent;
     expect(keep()).toBeNull();
@@ -1049,7 +1049,7 @@ describe("the workspace and its column of edits", () => {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       const done = ".review-rail-foot > .review-sec:last-of-type";
       if (source !== "review") await click(done);
-      if (source === "safe") expect(container.querySelector(origin + " .review-poster-meta")?.textContent).toContain("Applied");
+      if (source === "safe") expect(container.querySelector(origin + " .review-poster-meta")?.textContent).toBe("0:01");
       await click(origin + " button.simple-edit");
       if (source === "safe") {
         await click(done);
@@ -2280,8 +2280,8 @@ describe("the workspace and its column of edits", () => {
     await act(async () => doneHead.click());
     const doneRows = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] ol > li > button')];
     expect(doneRows.map(r => [r.querySelector(".review-poster-meta")?.textContent, r.querySelector(".simple-pass-words")?.firstChild?.textContent])).toEqual([
-      ["1:02 · Applied", "Fable 5.2 title"],
-      ["1:59 · Applied", "Haiku 5.5 title"],
+      ["1:02 · Graphic", "Fable 5.2 title"],
+      ["1:59 · Graphic", "Haiku 5.5 title"],
     ]);
 
     // Keep on the combined Opus row keeps both requests' edits of it together.
@@ -2441,7 +2441,7 @@ describe("the workspace and its column of edits", () => {
       container.querySelector(".simple-timeline-band, .simple-timeline-cut"),
       usePlayerStore.getState().time,
     ]).toEqual([null, null, "", null, 26.5]);
-    // The rejected edit shows Rejected in Done while the other 2 stay Applied, each its own row, with no row open.
+    // Only the rejected edit shows a decision in Done. All three rows are closed.
     const doneButtons = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] ol > li > button')];
     expect(doneButtons.every(r => r.getAttribute("aria-current") === null)).toBe(true);
     expect(doneButtons.map(r => r.querySelector(".simple-pass-words")?.firstChild?.textContent)).toEqual([

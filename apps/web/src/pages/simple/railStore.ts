@@ -397,7 +397,6 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
       ? lead.value
       : [...group].reverse().find(r => isSpecificValue(r.value))?.value
         ?? (lead.value && !isDecisionWord(lead.value) ? lead.value : [...group].reverse().find(r => r.value && !isDecisionWord(r.value))?.value);
-  const value = place === "done" ? (decision ?? lead.value) : kindValue;
   const members: RailEditMember[] = [];
   const seenMembers = new Set<string>();
   for (const row of group) {
@@ -439,7 +438,7 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     threadIds: [...new Set(group.map(r => r.threadId))],
     rows: group,
     editKind,
-    value,
+    value: kindValue,
     word,
     ...(workingStatus && { workingStatus }),
     ...(workingTaskIds.length > 0 && { workingTaskIds }),

@@ -310,7 +310,9 @@ export function ReviewRail({ conversations, projectId, store, headingHost, sampl
         const posterOutcome: PosterOutcome | undefined = lingering
           ? (kept ? "kept" : rejected ? "rejected" : undefined)
           : undefined;
-        const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected" : applied ? "Applied"
+        const kind = key === "done" && !row.isMarker && !row.isCall && !row.conversationCut
+          && row.value !== row.decision && row.value !== "Edit" && row.value !== "To do" && row.value !== "Check" ? row.value : undefined;
+        const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected" : applied ? undefined
           : kept ? row.decision ?? (row.isMarker ? "Done" : "Kept") : statusWord ?? value;
         // Folded lists can contain hundreds of edits. The text-only reply target needs no frame.
         const matchedTask = inlineWork
@@ -342,7 +344,7 @@ export function ReviewRail({ conversations, projectId, store, headingHost, sampl
             data-log-control={row.logControl}
             data-log-label={row.logLabel}
             disabled={!request && !row.open && !row.showInChat}
-            aria-label={inlineWork ? undefined : applied ? `${ariaLabel}, applied` : ariaLabel}
+            aria-label={inlineWork ? undefined : kind ? `${ariaLabel}, ${kind}` : ariaLabel}
             onClick={request ? event => openConversation(request.id, event.currentTarget) : letGo(() => {
               const fresh = freshRow(row.key);
               if (fresh?.open) conversations.close();
@@ -367,6 +369,7 @@ export function ReviewRail({ conversations, projectId, store, headingHost, sampl
                     : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</WorkingText>
                 </small> : <small className="review-poster-meta">
                   <span className={needTime ? "review-poster-time is-need" : "review-poster-time"}>{rowTime}</span>
+                  {kind && kind !== detail && <> · {kind}</>}
                   {detail && detail !== "Edit" && <> · {workingState === "busy" ? <WorkingText className="review-poster-status">{detail}</WorkingText> : detail}</>}
                 </small>}
               </span>

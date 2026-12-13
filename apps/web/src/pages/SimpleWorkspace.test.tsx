@@ -5053,11 +5053,11 @@ it("revises just the applied edit that's showing, even with a pass waiting, and 
   await show();
   await click(buttonIn(turnFor("chg_approved_2"), "See edit")!);
   await act(async () => {});
-  // The edit on screen hides the pass that's waiting. Its chat row says how much came out, and so does the timeline.
+  // The open edit hides the waiting pass. Its row names the cut and the timeline shows how much came out.
   expect(container.querySelector('[aria-label="Suggestion"]')).toBeNull();
   const bar = editPanel()!;
   expect(buttonIn(bar, "Apply")).toBeUndefined();
-  expect(rowDetail(editsColumn()!.querySelector(".simple-pass-list button.is-on")!)).toBe("Applied");
+  expect(editsColumn()!.querySelector(".simple-pass-list button.is-on .review-poster-meta")?.textContent).toBe("0:10 · Cut");
   expect(container.textContent).toContain("Cut · 2.4 s");
   // It quotes what the cut took out, in red without strikethrough, and plays on the version before it: the timeline shades what came out
   // and After steps over it.

@@ -119,7 +119,7 @@ it("lists every safe edit as a row of its own in Done, each at its own time, and
   await show(store, { working: false, done: true });
   const rows = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] ol > li > button')];
   expect(rows.map(r => [r.querySelector(".review-poster-meta")?.textContent, r.querySelector(".simple-pass-words")?.firstChild?.textContent]))
-    .toEqual([["0:10 · Applied", "Haiku title"], ["0:30 · Applied", "Sonnet title"], ["0:50 · Applied", "Hydrogen title"]]);
+    .toEqual([["0:10 · Graphic", "Haiku title"], ["0:30 · Graphic", "Sonnet title"], ["0:50 · Graphic", "Hydrogen title"]]);
   expect(container.querySelector(".review-rail-foot > .review-sec:last-of-type")?.textContent).toBe("Done3");
   expect(container.querySelector(".review-rail-end")?.textContent).toBe("That’s everything for now");
   store.dispose();
@@ -409,7 +409,7 @@ it("spotlights only the selected reply’s rows", async () => {
   }
 });
 
-it("shows Applied and Kept in one chronological Done list", async () => {
+it("shows the edit kind with any review decision in chronological order in Done", async () => {
   const store = new RailStore();
   const onOpen = vi.fn(), first = vi.fn(), last = vi.fn();
   try {
@@ -439,7 +439,7 @@ it("shows Applied and Kept in one chronological Done list", async () => {
     expect(container.textContent).not.toMatch(/safe edits/i);
     const rows = [...done.querySelectorAll<HTMLButtonElement>("button.simple-edit")];
     expect(rows.map(r => r.querySelector(".review-poster-meta")?.textContent))
-      .toEqual(["0:10 · Applied", "0:20 · Kept", "0:30 · Applied"]);
+      .toEqual(["0:10 · Graphic", "0:20 · Graphic · Kept", "0:30 · Graphic"]);
     const frame = rows[0]!.querySelector<HTMLImageElement>(".review-poster img")!;
     expect(frame.getAttribute("src")).toBe("/frame/10");
     expect(frame.hasAttribute("data-loaded")).toBe(false);
@@ -454,7 +454,7 @@ it("shows Applied and Kept in one chronological Done list", async () => {
   }
 });
 
-it("keeps safe edits labeled Applied and shows no Unkeep on any Done row", async () => {
+it("shows the kind of a previously kept safe edit and no Unkeep on any Done row", async () => {
   const store = new RailStore();
   try {
     const safeEdit: Omit<ThreadEdit, "at"> = { changeId: "chg", spot: 0, label: "Sync count", range: { start: 0, end: 44 }, previous: [], kind: "cut" };
@@ -463,12 +463,12 @@ it("keeps safe edits labeled Applied and shows no Unkeep on any Done row", async
       threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 0, "Sync count", {
-          place: "done", decided: true, decision: "Kept", safeEdit: true,
+          place: "done", decided: true, decision: "Kept", safeEdit: true, editKind: "cut", value: "Cut",
           tipMeta: "Cut 0:00 – 0:44 · 44 s · Kept",
           members: [{ threadId: "t1", edit: safeEdit }],
         }),
         graphic(1, 10, "Tighten pause", {
-          place: "done", decided: true, decision: "Kept", safeEdit: false,
+          place: "done", decided: true, decision: "Kept", safeEdit: false, editKind: "cut", value: "Cut",
           tipMeta: "Cut 0:10 – 0:12 · 2 s · Kept",
           members: [{ threadId: "t1", edit: flaggedEdit }],
         }),
@@ -480,10 +480,10 @@ it("keeps safe edits labeled Applied and shows no Unkeep on any Done row", async
     ));
     const items = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Done"] ol > li')];
     expect(items).toHaveLength(2);
-    expect(items.map(li => li.querySelector(".review-poster-meta")?.textContent)).toEqual(["0:00 · Applied", "0:10 · Kept"]);
+    expect(items.map(li => li.querySelector(".review-poster-meta")?.textContent)).toEqual(["0:00 · Cut", "0:10 · Cut · Kept"]);
     expect(items.every(li => li.querySelector("button.simple-edit")?.getAttribute("data-row-meta") === null)).toBe(true);
     expect(container.querySelector(".simple-unkeep")).toBeNull();
-    expect(items[0]!.querySelector("button.simple-edit")?.getAttribute("aria-label")).toBe("0:00: Sync count, applied");
+    expect(items[0]!.querySelector("button.simple-edit")?.getAttribute("aria-label")).toBe("0:00: Sync count, Cut");
   } finally {
     store.dispose();
   }
@@ -516,7 +516,7 @@ it("confirms Keep over the picture only while leaving, then restores the thumbna
     expect(container.querySelector(".review-poster-kept")).toBeNull();
     expect(container.querySelector(".review-rail-list")?.textContent).toBe("That’s everything for now");
     expect(container.querySelector(".review-rail-foot .review-poster img")).toBeTruthy();
-    expect(container.querySelector(".review-rail-foot .review-poster-meta")?.textContent).toBe("0:10 · Kept");
+    expect(container.querySelector(".review-rail-foot .review-poster-meta")?.textContent).toBe("0:10 · Graphic · Kept");
   } finally {
     store.dispose();
   }
@@ -531,7 +531,7 @@ it("confirms Reject over the picture with an X while leaving for both rejected e
         ? graphic(0, 10, "Cut pause", { place: "you", needs: true, countsAsNeed: true, decided: false })
         : graphic(0, 10, "Cut pause", {
           key: "chg_rej/0", was: ["chg/0"], place: "done", needs: false, countsAsNeed: false,
-          decided: false, rejected: true, decision: "Rejected", value: "Rejected",
+          decided: false, rejected: true, decision: "Rejected", editKind: "cut", value: "Cut",
         }),
       phase === "waiting"
         ? graphic(1, 20, "Cut filler", { key: "call/0", isCall: true, callIndex: 0, place: "you", needs: true, countsAsNeed: true, decided: false })
@@ -560,6 +560,8 @@ it("confirms Reject over the picture with an X while leaving for both rejected e
     expect(container.querySelector(".review-poster-rejected")).toBeNull();
     expect(container.querySelector(".review-rail-list")?.textContent).toBe("That’s everything for now");
     expect(container.querySelectorAll(".review-rail-foot .review-poster img")).toHaveLength(2);
+    expect([...container.querySelectorAll(".review-rail-foot .review-poster-meta")].map(m => m.textContent))
+      .toEqual(["0:10 · Cut · Rejected", "0:20 · Skipped"]);
   } finally {
     store.dispose();
   }
@@ -582,7 +584,7 @@ it("keeps a Done row in place and the total stable through Keep and undo", async
     for (const kept of [true, false]) {
       await act(async () => update(kept));
       expect(first()).toBe(opening);
-      expect(first()?.textContent).toContain(kept ? "Kept" : "Applied");
+      expect(first()?.querySelector(".review-poster-meta")?.textContent).toBe(kept ? "0:10 · Graphic · Kept" : "0:10 · Graphic");
       expect(container.querySelector(".review-rail-foot > .review-sec:last-of-type")?.textContent).toBe("Done2");
       expect(container.querySelectorAll('[aria-label="Done"] button.simple-edit')).toHaveLength(2);
       expect(container.querySelector("li.is-leaving")).toBeNull();

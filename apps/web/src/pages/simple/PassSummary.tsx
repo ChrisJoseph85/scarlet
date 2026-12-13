@@ -405,9 +405,8 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
       const displayAt = continuousBroll
         ? at
         : ((!reviewed(shown) && !isRevising ? shown.reviewRange?.start : undefined) ?? ((shown as ThreadEdit).at ?? shown.range.start));
-      const value = rowTabPlace === "done"
-        ? decision
-        : (continuousBroll ? "B-roll" : (shown.kind === "transition" ? editTransitionWord(shown, changeForEdit(thread, shown.changeId), timeline) : undefined) ?? editRowWord(shown));
+      const value = continuousBroll ? "B-roll"
+        : (shown.kind === "transition" ? editTransitionWord(shown, changeForEdit(thread, shown.changeId), timeline) : undefined) ?? editRowWord(shown);
       const label = editRowTitle(shown);
       const checkTitle = revised || shown.reason ? undefined : shown.check;
       const version = continuousBroll
@@ -526,7 +525,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         label: e.label,
         rawLabel: e.label,
         combinable: false,
-        value: "Rejected",
+        value: editRowWord(e),
         word: undefined,
         decision: "Rejected",
         needs: false,

@@ -226,7 +226,7 @@ export function passEntries(
       return [{ key, id: editKey(e.previous[0] ?? e), was: e.previous.map(editKey), at: e.range.start, displayAt: e.range.start, mark: undefined,
         hover: { threadId: thread.id, editKey: key },
         label: e.label, n: 0, decision: "Rejected",
-        value: "Rejected", word: undefined, revised: false, rejected: true, skipped: false,
+        value: editRowWord(e), word: undefined, revised: false, rejected: true, skipped: false,
         forYou, onlyForYou: false, busy: false, pending: false, needs: false, asks: false, decided: false, version: 0,
         on: !!showing && (matchesEdit(showing, e) || matchesEdit(e as ThreadEdit, showing)),
         open: () => actions.openEdit(thread, e), fresh: false, tip }];
