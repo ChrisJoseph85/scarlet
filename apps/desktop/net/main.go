@@ -34,6 +34,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -45,6 +46,7 @@ import (
 	"tailscale.com/client/local"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/net/netns"
 	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
@@ -88,19 +90,22 @@ type whoEntry struct {
 }
 
 type Node struct {
-	cfg Config
-	srv *tsnet.Server
-	lc  localClient
-	ln  net.Listener
+	cfg       Config
+	srv       *tsnet.Server
+	lc        localClient
+	ln        net.Listener
+	dialTSNet func(context.Context, string, string) (net.Conn, error)
 
 	mu             sync.RWMutex
 	changes        sync.Mutex
 	approved       approvals
 	accessRevision uint64
+	selfID         string
 	connections    map[*peerConn]string
 	allowedIPs     map[string]struct{}
 	allowedUntil   time.Time
 	whoCache       map[string]whoEntry
+	direct         directState
 }
 
 type Peer struct {
@@ -178,6 +183,18 @@ func Start(cfg Config) (*Node, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
+	var initialDirect *DirectConfig
+	if cfg.Dir != "" {
+		if loaded, _, err := readDirectConfigFile(filepath.Join(cfg.Dir, directConfigFile)); err == nil {
+			initialDirect = loaded
+		} else if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("scarlet-net: ignoring invalid %s: %v", filepath.Join(cfg.Dir, directConfigFile), err)
+		}
+	}
+	if disable, reason := shouldDisableNetns(initialDirect); disable {
+		netns.SetEnabled(false)
+		log.Printf("scarlet-net: disabled netns socket binding (%s)", reason)
+	}
 	srv := &tsnet.Server{Dir: cfg.Dir, Hostname: cfg.Hostname, ControlURL: cfg.ControlURL, Logf: cfg.Logf, UserLogf: cfg.Logf}
 	if err := srv.Start(); err != nil {
 		return nil, err
@@ -197,6 +214,7 @@ func Start(cfg Config) (*Node, error) {
 		srv:         srv,
 		lc:          lc,
 		ln:          ln,
+		dialTSNet:   srv.Dial,
 		allowedIPs:  map[string]struct{}{},
 		connections: make(map[*peerConn]string),
 		whoCache:    map[string]whoEntry{},
@@ -207,12 +225,17 @@ func Start(cfg Config) (*Node, error) {
 			return nil, errors.New("could not read approved computers")
 		}
 	}
+	n.syncDirectServer()
 	go n.serve()
 	return n, nil
 }
 
 func (n *Node) Close() error {
+	n.closeDirect()
 	n.clearCaches()
+	if n.srv == nil {
+		return nil
+	}
 	return n.srv.Close()
 }
 
@@ -339,9 +362,13 @@ func (n *Node) allowStatusPeer(st *ipnstate.Status, p *ipnstate.PeerStatus, now 
 }
 
 func (n *Node) Status(ctx context.Context) (Status, error) {
+	n.syncDirectServer()
 	st, err := n.lc.Status(ctx)
 	if err != nil {
 		return Status{}, err
+	}
+	if st.Self != nil && st.Self.ID != "" {
+		n.setSelfID(string(st.Self.ID))
 	}
 	out := Status{TailnetEnabled: n.cfg.AllowTailnetPeers, State: st.BackendState, AuthURL: st.AuthURL, Peers: []Peer{}}
 	if !n.localReady(st) {
@@ -477,9 +504,25 @@ func (n *Node) dialPeer(ctx context.Context, addr, expectedID string) (net.Conn,
 			return nil, errors.New("not an approved Scarlet computer")
 		}
 	}
-	conn, err := n.srv.Dial(ctx, "tcp", addr)
-	if err != nil {
-		return nil, err
+	peerID := expectedID
+	if peerID == "" {
+		peerID = id
+	}
+	var conn net.Conn
+	if directConn, ok := n.dialDirect(ctx, host, peerID); ok {
+		conn = directConn
+	} else {
+		dialTSNet := n.dialTSNet
+		if dialTSNet == nil && n.srv != nil {
+			dialTSNet = n.srv.Dial
+		}
+		if dialTSNet == nil {
+			return nil, errors.New("tailscale dialer unavailable")
+		}
+		conn, err = dialTSNet(ctx, "tcp", addr)
+		if err != nil {
+			return nil, err
+		}
 	}
 	enableKeepAlive(conn)
 	if !n.cfg.AllowTailnetPeers {
@@ -600,11 +643,9 @@ func (n *Node) linkHandler(next http.Handler) http.Handler {
 	})
 }
 
-// serve answers the other computers: each request goes on to the engine's link server, tagged with the computer it
-// came from and the shared token, once WhoIs confirms that computer is allowed to reach this Scarlet.
-func (n *Node) serve() {
+func (n *Node) forwardProxy() *httputil.ReverseProxy {
 	target := &url.URL{Scheme: "http", Host: n.cfg.Forward}
-	proxy := &httputil.ReverseProxy{
+	return &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			r.Out.Host = r.In.Host
@@ -615,6 +656,12 @@ func (n *Node) serve() {
 			http.Error(w, "Scarlet isn't answering", http.StatusBadGateway)
 		},
 	}
+}
+
+// serve answers the other computers: each request goes on to the engine's link server, tagged with the computer it
+// came from and the shared token, once WhoIs confirms that computer is allowed to reach this Scarlet.
+func (n *Node) serve() {
+	proxy := n.forwardProxy()
 	srv := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       5 * time.Minute,
