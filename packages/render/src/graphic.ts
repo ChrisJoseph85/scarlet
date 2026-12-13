@@ -1554,6 +1554,8 @@ const GRAPHIC_RENDER_CHROME_ARGS = [
   "--disable-new-content-rendering-timeout",
 ] as const;
 
+class NeedsAlpha extends Error {}
+
 /**
  * Draw the page at every frame of `duration`. Writes ProRes 4444 with alpha by default, or with `autoFormat` picks
  * lossless PNG for static pages, visually lossless BT.709 H.264 MP4 (`-crf 10`) for full-screen opaque animations,
@@ -1561,6 +1563,23 @@ const GRAPHIC_RENDER_CHROME_ARGS = [
  */
 export async function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult> {
   const started = performance.now();
+  let progress = 0;
+  try {
+    return await renderGraphicAttempt({
+      ...opts, onProgress: fraction => { progress = fraction; opts.onProgress?.(fraction); },
+    }, started, true);
+  } catch (error) {
+    if (!(error instanceof NeedsAlpha)) throw error;
+    opts.signal?.throwIfAborted();
+    // An opening between samples invalidates the whole MP4. The first attempt has closed its
+    // workers and removed their parts. Redraw once with alpha, keeping progress moving forward.
+    return renderGraphicAttempt({
+      ...opts, onProgress: fraction => opts.onProgress?.(progress + (1 - progress) * fraction),
+    }, started, false);
+  }
+}
+
+async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number, allowMp4: boolean): Promise<GraphicRenderResult> {
   const total = Math.max(1, Math.round(opts.duration * opts.fps));
   // Each worker runs in its own single-tab Chrome process rather than sharing tabs inside one browser: sharing one
   // chrome-headless-shell across 4 tabs caused bottom scrolling layers to drop out under load (2026-12-02). Two
@@ -1626,7 +1645,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     let format: GraphicFormat = "mov";
     let targetOutput = opts.output;
     let codecArgs: readonly string[] = GRAPHIC_CODEC_ARGS;
-    if (!held && opts.autoFormat && pixels.width % 2 === 0 && pixels.height % 2 === 0) {
+    if (!held && opts.autoFormat && allowMp4 && pixels.width % 2 === 0 && pixels.height % 2 === 0) {
       // Probe strictly forward (frame 0 -> 25% -> 50% -> 75% -> last frame) so frame 0 is captured before seeking
       // ahead to the end of the timeline, and discard the probe tab before starting the worker render loop.
       const lastIdx = total - 1;
@@ -1773,6 +1792,9 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
         };
         const flushHeld = async () => {
           if (!heldPng || !heldCount) return;
+          stop.signal.throwIfAborted();
+          // The probes only predict the format. Verify every distinct picture before dropping alpha.
+          if (format === "mp4" && !pngIsFullyOpaque(heldPng)) throw new NeedsAlpha();
           const png = heldPng;
           const startFrame = heldStart;
           const count = heldCount;
@@ -1877,7 +1899,8 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
           }
         }
       } catch (error) {
-        await rm(targetOutput, { force: true });
+        // A format retry occurs before assembly, so no final MP4 belongs to this attempt.
+        if (!(error instanceof NeedsAlpha)) await rm(targetOutput, { force: true });
         throw error;
       } finally {
         opts.signal?.removeEventListener("abort", stopAll);
