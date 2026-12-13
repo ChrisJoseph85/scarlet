@@ -5,7 +5,7 @@ export const MODEL_RATE_LIMIT = new RegExp([
 ].map(re => re.source).join("|"), "i");
 
 const SIGN_IN_REQUIRED = new RegExp([
-  /not logged in|not signed in|please (?:run \/login|log ?in|sign in)|run (?:\w+ )?login\b|\/login\b|log ?in again|sign in again/,
+  /not logged in|not signed in|please (?:run \/login|log ?in|sign in)|run (?:\w+ |opencode auth )?login\b|\/login\b|log ?in again|sign in again/,
   /invalid (?:api[ _-]?key|x-api-key|bearer|authentication)|authentication(?:_error| required| failed| error)/,
   /unauthenticated|not authenticated|unauthori[sz]ed|\b401\b/,
   /token (?:has )?(?:expired|been revoked|is invalid)|credentials? (?:are |is )?(?:missing|invalid|expired)/,

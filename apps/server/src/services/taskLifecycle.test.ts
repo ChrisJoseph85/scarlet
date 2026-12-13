@@ -597,6 +597,21 @@ it("cancels and suppresses learning checks when the chosen assistant is broken o
   expect(get(check2!.id).state).toBe("cancelled");
 });
 
+it("stops background work when OpenCode asks the editor to sign in again", async () => {
+  hostId = (await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "OpenCode host", platform: "test",
+    agents: [{ id: "opencode", installed: true, loggedIn: true }] })).body.host.id;
+  const edit = await request("Always trim the intro", "opencode");
+  const [check] = checksOf(edit, "learning_check");
+  expect(check?.state).toBe("queued");
+  // This is the safe instruction both hosts send in place of the provider's raw sign-in error.
+  const error = "Run opencode auth login in a terminal, then refresh models in Scarlet.";
+  await api("POST", `/tasks/${edit.id}/complete`, { state: "failed", error, ifStartedAt: edit.startedAt });
+  expect(get(check!.id).state).toBe("cancelled");
+  expect(app.ctx.repos.hosts.get(hostId)?.agents[0]?.loggedIn).toBe(false);
+  const next = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "opencode", instruction: "Trim the intro", createdBy: editor });
+  expect(checksOf(next, "learning_check")).toHaveLength(0);
+});
+
 it("does not give a waiting host another edit on a sign-in that failed during the wait", async () => {
   const edit = await request();
   const [check] = checksOf(edit, "learning_check");
