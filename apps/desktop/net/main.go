@@ -90,22 +90,24 @@ type whoEntry struct {
 }
 
 type Node struct {
-	cfg       Config
-	srv       *tsnet.Server
-	lc        localClient
-	ln        net.Listener
-	dialTSNet func(context.Context, string, string) (net.Conn, error)
+	cfg        Config
+	srv        *tsnet.Server
+	lc         localClient
+	ln         net.Listener
+	dialTSNet  func(context.Context, string, string) (net.Conn, error)
+	standalone bool
 
-	mu             sync.RWMutex
-	changes        sync.Mutex
-	approved       approvals
-	accessRevision uint64
-	selfID         string
-	connections    map[*peerConn]string
-	allowedIPs     map[string]struct{}
-	allowedUntil   time.Time
-	whoCache       map[string]whoEntry
-	direct         directState
+	mu                 sync.RWMutex
+	changes            sync.Mutex
+	approved           approvals
+	accessRevision     uint64
+	standaloneSignedIn bool
+	selfID             string
+	connections        map[*peerConn]string
+	allowedIPs         map[string]struct{}
+	allowedUntil       time.Time
+	whoCache           map[string]whoEntry
+	direct             directState
 }
 
 type Peer struct {
@@ -190,6 +192,22 @@ func Start(cfg Config) (*Node, error) {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("scarlet-net: ignoring invalid %s: %v", filepath.Join(cfg.Dir, directConfigFile), err)
 		}
+	}
+	if initialDirect != nil && initialDirect.Standalone {
+		n := &Node{
+			cfg:                cfg,
+			standalone:         true,
+			standaloneSignedIn: true,
+			allowedIPs:         map[string]struct{}{},
+			connections:        make(map[*peerConn]string),
+			whoCache:           map[string]whoEntry{},
+		}
+		if initialDirect.SelfNode != "" {
+			n.setSelfID(initialDirect.SelfNode)
+		}
+		n.syncDirectServer()
+		log.Printf("scarlet-net: standalone direct mode active (tailscale disabled)")
+		return n, nil
 	}
 	if disable, reason := shouldDisableNetns(initialDirect); disable {
 		netns.SetEnabled(false)
@@ -363,6 +381,9 @@ func (n *Node) allowStatusPeer(st *ipnstate.Status, p *ipnstate.PeerStatus, now 
 
 func (n *Node) Status(ctx context.Context) (Status, error) {
 	n.syncDirectServer()
+	if n.standalone {
+		return n.standaloneStatus(), nil
+	}
 	st, err := n.lc.Status(ctx)
 	if err != nil {
 		return Status{}, err
@@ -425,6 +446,12 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 
 // Login starts Tailscale's sign-in and waits for the address the editor opens in the browser.
 func (n *Node) Login(ctx context.Context) (Status, error) {
+	if n.standalone {
+		n.mu.Lock()
+		n.standaloneSignedIn = true
+		n.mu.Unlock()
+		return n.Status(ctx)
+	}
 	st, err := n.Status(ctx)
 	if err != nil || st.State == "Running" {
 		return st, err
@@ -453,8 +480,12 @@ func (n *Node) Logout(ctx context.Context) (Status, error) {
 	defer n.changes.Unlock()
 	n.mu.Lock()
 	n.approved = approvals{}
+	n.standaloneSignedIn = false
 	n.disconnectLocked("")
 	n.mu.Unlock()
+	if n.standalone {
+		return n.Status(ctx)
+	}
 	if err := os.Remove(n.approvalPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Status{}, errors.New("could not clear approved computers")
 	}
@@ -511,6 +542,8 @@ func (n *Node) dialPeer(ctx context.Context, addr, expectedID string) (net.Conn,
 	var conn net.Conn
 	if directConn, ok := n.dialDirect(ctx, host, peerID); ok {
 		conn = directConn
+	} else if n.standalone {
+		return nil, errors.New("direct peer unreachable")
 	} else {
 		dialTSNet := n.dialTSNet
 		if dialTSNet == nil && n.srv != nil {

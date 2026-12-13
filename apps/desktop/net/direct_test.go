@@ -477,3 +477,234 @@ func TestDirectAuthRejection(t *testing.T) {
 		t.Fatal("authorizeDirectRequest accepted empty secret")
 	}
 }
+
+func TestStandaloneModeBidirectionalAndLifecycle(t *testing.T) {
+	// Fake SCARLET_NET_FORWARD servers for both nodes recording X-Scarlet-Net, X-Scarlet-Computer, and path/body.
+	gotA := make(chan string, 8)
+	forwardA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotA <- r.Header.Get("X-Scarlet-Net") + "|" + r.Header.Get("X-Scarlet-Computer") + "|" + r.URL.Path + "|" + string(body)
+		_, _ = io.WriteString(w, "from-A")
+	}))
+	defer forwardA.Close()
+
+	gotB := make(chan string, 8)
+	forwardB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotB <- r.Header.Get("X-Scarlet-Net") + "|" + r.Header.Get("X-Scarlet-Computer") + "|" + r.URL.Path + "|" + string(body)
+		_, _ = io.WriteString(w, "from-B")
+	}))
+	defer forwardB.Close()
+
+	secret := strings.Repeat("ab", 32)
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+
+	// Pick two free ephemeral loopback ports to simulate ADB forward/reverse tunnels.
+	reservePort := func() string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := ln.Addr().String()
+		ln.Close()
+		return addr
+	}
+	listenA := reservePort()
+	listenB := reservePort()
+
+	writeDirect := func(dir string, cfg DirectConfig) {
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, directConfigFile), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeDirect(dirA, DirectConfig{
+		Standalone: true,
+		Self: &DirectSelf{
+			ID:   "NODE-A",
+			Name: "scarlet-laptop",
+			IPs:  []string{"100.64.0.1"},
+		},
+		Listen: listenA,
+		Secret: secret,
+		Peers: directPeerList{{
+			Node:      "NODE-B",
+			Name:      "scarlet-flip3",
+			IPs:       []string{"100.64.0.2"},
+			OS:        "linux",
+			Endpoints: []string{listenB},
+		}},
+	})
+	writeDirect(dirB, DirectConfig{
+		Standalone: true,
+		Self: &DirectSelf{
+			ID:   "NODE-B",
+			Name: "scarlet-flip3",
+			IPs:  []string{"100.64.0.2"},
+		},
+		Listen: listenB,
+		Secret: secret,
+		Peers: directPeerList{{
+			Node:      "NODE-A",
+			Name:      "scarlet-laptop",
+			IPs:       []string{"100.64.0.1"},
+			OS:        "linux",
+			Endpoints: []string{listenA},
+		}},
+	})
+
+	tokenA := strings.Repeat("a", 32)
+	tokenB := strings.Repeat("b", 32)
+	nodeA, err := Start(Config{
+		Dir:               dirA,
+		Hostname:          "scarlet-laptop",
+		Token:             tokenA,
+		Forward:           strings.TrimPrefix(forwardA.URL, "http://"),
+		AllowTailnetPeers: true,
+	})
+	if err != nil {
+		t.Fatalf("Start(nodeA) failed: %v", err)
+	}
+	defer func() {
+		if err := nodeA.Close(); err != nil {
+			t.Fatalf("nodeA.Close() failed: %v", err)
+		}
+	}()
+
+	nodeB, err := Start(Config{
+		Dir:      dirB,
+		Hostname: "scarlet-flip3",
+		Token:    tokenB,
+		Forward:  strings.TrimPrefix(forwardB.URL, "http://"),
+	})
+	if err != nil {
+		t.Fatalf("Start(nodeB) failed: %v", err)
+	}
+	defer func() {
+		if err := nodeB.Close(); err != nil {
+			t.Fatalf("nodeB.Close() failed: %v", err)
+		}
+	}()
+
+	if nodeA.srv != nil || nodeA.lc != nil || nodeA.ln != nil {
+		t.Fatal("standalone nodeA should not initialize tsnet server")
+	}
+	if nodeB.srv != nil || nodeB.lc != nil || nodeB.ln != nil {
+		t.Fatal("standalone nodeB should not initialize tsnet server")
+	}
+
+	apiA := httptest.NewServer(nodeA.Handler())
+	defer apiA.Close()
+	apiB := httptest.NewServer(nodeB.Handler())
+	defer apiB.Close()
+
+	callAPI := func(baseURL, token, method, path string) (int, Status) {
+		req, err := http.NewRequest(method, baseURL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var st Status
+		if err := json.NewDecoder(res.Body).Decode(&st); err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, st
+	}
+
+	// 1. Initial GET /status returns Running with Self, Peers, and localhost-adb account.
+	codeA, stA := callAPI(apiA.URL, tokenA, http.MethodGet, "/status")
+	if codeA != http.StatusOK || stA.State != "Running" || !stA.TailnetEnabled || stA.Account != "localhost-adb" {
+		t.Fatalf("nodeA status = (%d, %+v)", codeA, stA)
+	}
+	if stA.Self == nil || stA.Self.ID != "NODE-A" || stA.Self.Name != "scarlet-laptop" || !stA.Self.Online || len(stA.Self.IPs) != 1 || stA.Self.IPs[0] != "100.64.0.1" {
+		t.Fatalf("nodeA self = %+v", stA.Self)
+	}
+	if len(stA.Peers) != 1 || stA.Peers[0].ID != "NODE-B" || stA.Peers[0].Name != "scarlet-flip3" || !stA.Peers[0].Online || !stA.Peers[0].Approved || stA.Peers[0].RequiresApproval || stA.Peers[0].Route != "local" {
+		t.Fatalf("nodeA peers = %+v", stA.Peers)
+	}
+
+	codeB, stB := callAPI(apiB.URL, tokenB, http.MethodGet, "/status")
+	if codeB != http.StatusOK || stB.State != "Running" || stB.TailnetEnabled || stB.Account != "localhost-adb" {
+		t.Fatalf("nodeB status = (%d, %+v)", codeB, stB)
+	}
+	if len(stB.Peers) != 1 || stB.Peers[0].ID != "NODE-A" || stB.Peers[0].Name != "scarlet-laptop" || !stB.Peers[0].Online || stB.Peers[0].Route != "local" {
+		t.Fatalf("nodeB peers = %+v", stB.Peers)
+	}
+
+	// 2. Bidirectional HTTP CONNECT via loopback API -> direct listener -> forward server.
+	dialConnect := func(apiURL, token, target, peerNode string) net.Conn {
+		addr := strings.TrimPrefix(apiURL, "http://")
+		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(http.MethodConnect, "http://"+target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = target
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Scarlet-Node", peerNode)
+		if err := req.Write(conn); err != nil {
+			t.Fatal(err)
+		}
+		br := bufio.NewReader(conn)
+		res, err := http.ReadResponse(br, req)
+		if err != nil {
+			conn.Close()
+			t.Fatalf("CONNECT %s failed: %v", target, err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			conn.Close()
+			t.Fatalf("CONNECT %s status = %d, want 200", target, res.StatusCode)
+		}
+		return conn
+	}
+
+	// A -> B
+	connAB := dialConnect(apiA.URL, tokenA, "100.64.0.2:43872", "NODE-B")
+	statusAB, bodyAB := call(t, connAB, map[string]string{"X-Scarlet-Computer": "forged", "X-Scarlet-Net": "wrong"})
+	connAB.Close()
+	if statusAB != http.StatusOK || bodyAB != "from-B" {
+		t.Fatalf("A->B call = (%d, %q), want (200, from-B)", statusAB, bodyAB)
+	}
+	if got := <-gotB; got != tokenB+"|NODE-A|/hello|ping" {
+		t.Fatalf("forwardB got %q, want %q", got, tokenB+"|NODE-A|/hello|ping")
+	}
+
+	// B -> A
+	connBA := dialConnect(apiB.URL, tokenB, "100.64.0.1:43872", "NODE-A")
+	statusBA, bodyBA := call(t, connBA, map[string]string{"X-Scarlet-Computer": "forged", "X-Scarlet-Net": "wrong"})
+	connBA.Close()
+	if statusBA != http.StatusOK || bodyBA != "from-A" {
+		t.Fatalf("B->A call = (%d, %q), want (200, from-A)", statusBA, bodyBA)
+	}
+	if got := <-gotA; got != tokenA+"|NODE-B|/hello|ping" {
+		t.Fatalf("forwardA got %q, want %q", got, tokenA+"|NODE-B|/hello|ping")
+	}
+
+	// 3. Logout flips state to NeedsLogin and rejects CONNECT; Login restores Running.
+	codeOut, stOut := callAPI(apiA.URL, tokenA, http.MethodPost, "/logout")
+	if codeOut != http.StatusOK || stOut.State != "NeedsLogin" || len(stOut.Peers) != 0 || stOut.Self != nil {
+		t.Fatalf("logout status = (%d, %+v)", codeOut, stOut)
+	}
+	if _, err := nodeA.Dial(context.Background(), "100.64.0.2:43872"); err == nil {
+		t.Fatal("expected Dial to fail while logged out")
+	}
+
+	codeIn, stIn := callAPI(apiA.URL, tokenA, http.MethodPost, "/login")
+	if codeIn != http.StatusOK || stIn.State != "Running" || len(stIn.Peers) != 1 || stIn.Self == nil || stIn.Self.ID != "NODE-A" {
+		t.Fatalf("login status = (%d, %+v)", codeIn, stIn)
+	}
+}

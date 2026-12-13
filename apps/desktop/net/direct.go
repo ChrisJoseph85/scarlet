@@ -31,11 +31,21 @@ const (
 	directHandshakeTimeout = 1 * time.Second
 )
 
+// DirectSelf describes the local node identity when running in standalone direct mode.
+type DirectSelf struct {
+	ID   string   `json:"id,omitempty"`
+	Name string   `json:"name,omitempty"`
+	IPs  []string `json:"ips,omitempty"`
+	OS   string   `json:"os,omitempty"`
+}
+
 // DirectPeer maps a linked Scarlet node (by stable Tailscale node ID and/or Tailscale IPs)
 // to one or more direct TCP endpoints (such as USB ADB port forwards like "127.0.0.1:43873").
 type DirectPeer struct {
 	Node      string   `json:"node"`
+	Name      string   `json:"name,omitempty"`
 	IPs       []string `json:"ips,omitempty"`
+	OS        string   `json:"os,omitempty"`
 	Endpoints []string `json:"endpoints"`
 }
 
@@ -73,6 +83,8 @@ func (l *directPeerList) UnmarshalJSON(data []byte) error {
 // DirectConfig is loaded optionally from <SCARLET_NET_DIR>/direct.json.
 // When absent, scarlet-net behaves identically to stock tsnet-only mode.
 type DirectConfig struct {
+	Standalone   bool           `json:"standalone,omitempty"`
+	Self         *DirectSelf    `json:"self,omitempty"`
 	Listen       string         `json:"listen,omitempty"`
 	Secret       string         `json:"secret,omitempty"`
 	SelfNode     string         `json:"selfNode,omitempty"`
@@ -83,8 +95,21 @@ type DirectConfig struct {
 func (c *DirectConfig) normalize() {
 	c.Listen = strings.TrimSpace(c.Listen)
 	c.SelfNode = strings.TrimSpace(c.SelfNode)
+	if c.Self != nil {
+		c.Self.ID = strings.TrimSpace(c.Self.ID)
+		c.Self.Name = strings.TrimSpace(c.Self.Name)
+		c.Self.OS = strings.TrimSpace(c.Self.OS)
+		for i := range c.Self.IPs {
+			c.Self.IPs[i] = strings.TrimSpace(c.Self.IPs[i])
+		}
+		if c.SelfNode == "" && c.Self.ID != "" {
+			c.SelfNode = c.Self.ID
+		}
+	}
 	for i := range c.Peers {
 		c.Peers[i].Node = strings.TrimSpace(c.Peers[i].Node)
+		c.Peers[i].Name = strings.TrimSpace(c.Peers[i].Name)
+		c.Peers[i].OS = strings.TrimSpace(c.Peers[i].OS)
 		for j := range c.Peers[i].IPs {
 			c.Peers[i].IPs[j] = strings.TrimSpace(c.Peers[i].IPs[j])
 		}
@@ -610,4 +635,95 @@ func (n *Node) dialDirect(ctx context.Context, host, expectedID string) (net.Con
 		}
 	}
 	return nil, false
+}
+
+func nonEmptyStrings(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (n *Node) standaloneStatus() Status {
+	n.mu.RLock()
+	signedIn := n.standaloneSignedIn
+	n.mu.RUnlock()
+
+	out := Status{
+		TailnetEnabled: n.cfg.AllowTailnetPeers,
+		State:          "NeedsLogin",
+		Peers:          []Peer{},
+	}
+	if !signedIn {
+		n.clearCaches()
+		return out
+	}
+
+	cfg := n.currentDirectConfig()
+	selfID := n.cfg.Hostname
+	selfName := n.cfg.Hostname
+	selfOS := runtime.GOOS
+	selfIPs := []string{}
+	if cfg != nil {
+		if cfg.SelfNode != "" {
+			selfID = cfg.SelfNode
+		}
+		if cfg.Self != nil {
+			if cfg.Self.ID != "" {
+				selfID = cfg.Self.ID
+			}
+			if cfg.Self.Name != "" {
+				selfName = cfg.Self.Name
+			}
+			if cfg.Self.OS != "" {
+				selfOS = cfg.Self.OS
+			}
+			if len(cfg.Self.IPs) > 0 {
+				selfIPs = nonEmptyStrings(cfg.Self.IPs)
+			}
+		}
+	}
+	n.setSelfID(selfID)
+
+	self := Peer{
+		ID:       selfID,
+		Approved: true,
+		Name:     selfName,
+		IPs:      selfIPs,
+		Online:   true,
+		OS:       selfOS,
+	}
+
+	peers := []Peer{}
+	if cfg != nil {
+		for _, p := range cfg.Peers {
+			if p.Node == "" {
+				continue
+			}
+			name := p.Name
+			if name == "" {
+				name = p.Node
+			}
+			peers = append(peers, Peer{
+				ID:               p.Node,
+				Approved:         true,
+				RequiresApproval: false,
+				Name:             name,
+				IPs:              nonEmptyStrings(p.IPs),
+				Online:           true,
+				OS:               p.OS,
+				Route:            "local",
+			})
+		}
+	}
+	n.cacheAllowedPeers(peers)
+
+	out.State = "Running"
+	out.Account = "localhost-adb"
+	out.Self = &self
+	out.Peers = peers
+	return out
 }

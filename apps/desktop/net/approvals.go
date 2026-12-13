@@ -59,7 +59,7 @@ func (n *Node) loadApprovals() error {
 // Only the authenticated loopback API can call this. A new approval must match the current
 // network map. Revocation needs no live peer, so a lost or offline device can be removed.
 func (n *Node) setApproval(ctx context.Context, id string, approve bool) (Status, error) {
-	if !n.cfg.AllowTailnetPeers || id == "" {
+	if !n.cfg.AllowTailnetPeers || id == "" || n.standalone {
 		return Status{}, errors.New("computer approval is unavailable")
 	}
 	n.changes.Lock()
