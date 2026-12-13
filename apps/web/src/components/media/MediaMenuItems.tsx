@@ -3,12 +3,13 @@ import { cachedShare, type FileSend } from "@scarlet/shared";
 import { pct, plural } from "../../lib/format";
 import { blurOnPointerClick } from "../../lib/hotkeys";
 import { cachedComputer } from "../../lib/linkedDevices";
-import { isRunningTranscriptionTask, mediaProblems, mediaWarningLabel, transcriptionProgressLabel } from "../../lib/transcriptionProgress";
+import { isRunningTranscriptionTask, mediaProblems, mediaWarningLabel, transcriptionHold, transcriptionProgressLabel } from "../../lib/transcriptionProgress";
 import { useProjectStore } from "../../stores/project";
 import { useExportStatus } from "../review/ExportMenuItem";
 import { MenuItem } from "../shell/WorkspaceNavigation";
 import { Icon, type IconName } from "../ui/primitives";
 import { ProgressLine } from "../ui/ProgressLine";
+import { resourceWarningLabel } from "./ResourceWarning";
 import { cachePercent, useSourceCaches, useSourceCachesValue } from "./sourceCaches";
 import { sendStatus } from "./SendProgress";
 import { useProjectTransfers } from "./useProjectTransfers";
@@ -24,8 +25,9 @@ export function useMediaWarning(importFailed = false): string | undefined {
   const media = useProjectStore(s => s.current?.media);
   const tasks = useProjectStore(s => s.current?.tasks);
   const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
-  return useMemo(() => mediaWarningLabel(mediaProblems(tasks ?? [], media ?? [], paused)) ?? (importFailed ? "Some files need attention" : undefined),
-    [tasks, media, paused, importFailed]);
+  const resources = useProjectStore(s => resourceWarningLabel(s.current?.resources));
+  return useMemo(() => mediaWarningLabel(mediaProblems(tasks ?? [], media ?? [], paused)) ?? (importFailed ? "Some files need attention" : resources),
+    [tasks, media, paused, importFailed, resources]);
 }
 
 /** Media shows only the initial playback copies of newly added videos, weighted by duration. */
@@ -53,12 +55,16 @@ export function useVideoCachingActive(): boolean {
   return !paused && caching;
 }
 
-export function useTranscriptionStatus(): { active: boolean; queued: boolean; progress?: number; percent?: string } {
+export function useTranscriptionStatus(): { active: boolean; queued: boolean; hold?: string; progress?: number; percent?: string } {
   const tasks = useProjectStore(s => s.current?.tasks);
   const media = useProjectStore(s => s.current?.media);
   return useMemo(() => {
     const running = (tasks ?? []).filter(isRunningTranscriptionTask);
     if (!running.length) return { active: false, queued: false };
+    const held = running.find(t => t.progress?.blockedBy);
+    if (held && running.every(t => t.progress?.blockedBy || t.progress?.stage === "queued" || t.state === "queued")) {
+      return { active: true, queued: false, hold: transcriptionHold(held.progress) };
+    }
     if (running.every(t => t.progress?.stage === "queued")) return { active: true, queued: true };
     if (!running.some(t => t.progress && t.progress.stage !== "queued")) return { active: true, queued: false };
     const durations = new Map((media ?? []).map(m => [m.id, m.duration || 1]));
@@ -114,8 +120,9 @@ export function useMediaSummary(importing: number, importFailed = false) {
   const transcribing = useTranscriptionStatus();
   const adding = importing > 0 ? `Adding ${plural(importing, "file")}` : undefined;
   const showTranscription = !caching.paused && transcribing.active;
-  const transcription = showTranscription ? "Transcription in progress" : undefined;
+  const transcription = showTranscription ? transcribing.hold ?? "Transcription in progress" : undefined;
   const transcriptionValue = !showTranscription ? undefined
+    : transcribing.hold ? transcribing.hold
     : transcribing.queued ? "Queued"
     : transcribing.percent ? `Transcribing ${transcribing.percent}` : "Transcribing";
   const activities: MediaActivity[] = [];

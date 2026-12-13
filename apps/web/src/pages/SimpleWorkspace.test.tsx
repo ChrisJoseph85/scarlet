@@ -5527,6 +5527,29 @@ it("keeps a new video’s preparation visible in Media when a background preview
   expect(lineDrawn(mediaLine())).toBe(71);
 });
 
+it("warns about pressure above the edit, keeps it visible in Media and clears on recovery", async () => {
+  await show();
+  const banner = () => document.querySelector(".resource-warning");
+  expect(banner()).toBeNull();
+  const disk = { level: "critical" as const, freeBytes: 1.5 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 };
+  await act(async () => useProjectStore.setState({ current: { ...data, resources: { disk } } }));
+  expect(banner()?.getAttribute("role")).toBe("alert");
+  expect(banner()?.textContent).toContain("Low disk space on this computer · 1.50 GB free");
+  expect(banner()?.textContent).toContain("Free up at least 2.50 GB on the library drive.");
+  expect(mediaButton().title).toBe("Media · Low disk space");
+  expect(mediaButton().classList.contains("needs-you")).toBe(true);
+  await openMedia();
+  expect(document.querySelectorAll(".resource-warning")).toHaveLength(1);
+  expect(document.querySelector("dialog .resource-warning")?.textContent).toContain("Waiting jobs resume automatically.");
+  await act(async () => useProjectStore.setState({ current: { ...data, resources: { memory: "low" } } }));
+  expect(banner()?.getAttribute("role")).toBe("status");
+  expect(banner()?.textContent).toContain("Low memory on this computer");
+  expect(banner()?.textContent).not.toMatch(/disk|resume/i);
+  await act(async () => useProjectStore.setState({ current: data }));
+  expect(banner()).toBeNull();
+  expect(mediaButton().classList.contains("needs-you")).toBe(false);
+});
+
 it("marks Media (and not ⋯) when a file couldn't be read or a transcription stopped, and not otherwise", async () => {
   await show();
   await act(async () => {});

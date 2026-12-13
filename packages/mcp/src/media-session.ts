@@ -234,12 +234,14 @@ export function createMediaSession(deps: MediaSessionDeps) {
   }
 
   /** A recording's saved transcript: ready, or how far along it is. Undefined when Scarlet can't say. */
-  async function transcriptState(mediaId: string): Promise<{ ready: true } | { ready: false; note: string } | undefined> {
+  async function transcriptState(mediaId: string): Promise<{ ready: true } | { ready: false; note: string; blocked: boolean } | undefined> {
     try {
       const prepared = await client.prepareMedia(projectId, mediaId, "transcript");
       if (prepared.state === "ready") return { ready: true };
       const { task: t } = await client.task(prepared.taskId, "none");
-      return { ready: false, note: transcriptionNote(t.progress) };
+      // A cancelled task can retain its last progress, but it won't resume.
+      const progress = t.progress?.blockedBy && t.state !== "running" ? { ...t.progress, blockedBy: undefined } : t.progress;
+      return { ready: false, note: transcriptionNote(progress), blocked: !!progress?.blockedBy };
     } catch (err) {
       unavailableOnce(`failed to read how far the transcript of ${mediaId} is`, err);
       return undefined;
@@ -265,6 +267,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
       if (await raceTimeout(job, 15_000, "pending" as const) === "pending") {
         waitingOn(kind === "transcript" ? "transcript" : "sound", mediaId, job);
         const state = kind === "transcript" ? await transcriptState(mediaId) : undefined;
+        if (state && !state.ready && state.blocked) throw new MediaPreparing(`The transcript for ${mediaId} is ${state.note}.`);
         throw new MediaPreparing(`Scarlet is preparing the ${kind} for ${mediaId}${state && !state.ready ? ` (${state.note})` : ""}. Continue other work, then call this tool again to collect the result. No editor action is needed.`);
       }
     } catch (err) {

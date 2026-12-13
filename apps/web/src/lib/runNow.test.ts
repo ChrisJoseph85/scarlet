@@ -44,6 +44,24 @@ it("says the latest call on the project as the work it is, with where in the rec
   expect(runNow([tool("audio_sync"), tool("learning_suggest")])).toBe("Lining up the recordings");
 });
 
+it("reads only structured Scarlet calls from the model’s dispatcher", () => {
+  const dispatched = (ToolName: string, Arguments: unknown, ServerName = "scarlet"): TaskEvent => ({
+    type: "tool", text: "call_mcp_tool", data: { tool: "call_mcp_tool", input: { ServerName, ToolName, Arguments } },
+  });
+  const waiting = log("", { kind: "media_wait", wait: "transcript", mediaId: "cam" });
+  const poll = { name: "transcript_get", arguments: { mediaId: "cam", from: 5, to: 9 } };
+  expect(runNow([dispatched("project_get", {})])).toBe("Looking at the project");
+  expect(runNow([dispatched("tool_call", { name: "timeline_picture_sync", arguments: {} })])).toBe("Syncing picture and sound");
+  expect(runNow([dispatched("tool_call", poll)])).toBe("Reading the transcript 0:05–0:09");
+  expect(runNow([waiting, dispatched("tool_call", poll)])).toBe("Waiting for the transcript");
+  expect(runNow([waiting, dispatched("tool_call", { name: "media_wait", arguments: { until: "transcribed", mediaIds: ["cam"] } })]))
+    .toBe("Waiting for the transcript");
+  expect(runNow([dispatched("tool_call", poll, "other")])).toBeUndefined();
+  expect(runNow([dispatched("tool_call", { name: "task_question" })])).toBeUndefined();
+  expect(runNow([dispatched("media_frame", null)])).toBeUndefined();
+  expect(runNow([{ type: "tool", text: "call_mcp_tool", data: { input: { ServerName: "scarlet", ToolName: "lip_sync", Arguments: {} } } }])).toBeUndefined();
+});
+
 it("uses activity labels without displaying saved decisions, commentary or quoted tool inputs", () => {
   const result = "I kept the second take.";
   const checking = tool("lip_sync");

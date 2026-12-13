@@ -14,6 +14,12 @@ export function runningTranscription(tasks: readonly Task[], mediaId: string): T
   return tasks.findLast(t => t.context.mediaId === mediaId && isRunningTranscriptionTask(t));
 }
 
+/** Only the computer doing the transcription can tell us what it's waiting for. */
+export function transcriptionHold(progress: Progress | undefined): string | undefined {
+  if (progress?.blockedBy === "disk") return "Waiting for disk space";
+  if (progress?.blockedBy === "memory") return "Waiting for memory";
+}
+
 /**
  * "45%", or "waiting its turn" while other audio work runs first. The percent alone, everywhere it shows: Media, the
  * transcript pane and a run waiting on its transcripts. None of them guesses how long is left.
@@ -41,19 +47,22 @@ export function transcriptsProgress(tasks: readonly Task[], media: readonly Pick
     const progress = runningTranscription(tasks, id)?.progress;
     // An engine that doesn't report the words alone saves the transcript only when the whole job is done.
     const words = progress?.words ?? progress;
-    return { duration: asset?.duration || 1, saved: !!asset?.transcriptId,
+    return { duration: asset?.duration || 1, saved: !!asset?.transcriptId, blockedBy: progress?.blockedBy,
       progress: asset?.transcriptId ? { stage: "aligning" as const, fraction: 1, remainingSeconds: 0 }
         : progress && words && { stage: progress.stage, fraction: words.fraction, remainingSeconds: words.fraction >= 1 ? 0 : words.remainingSeconds } };
   });
   const unsaved = parts.filter(p => !p.saved);
   if (!unsaved.length || unsaved.every(p => !p.progress)) return;
-  if (unsaved.every(p => !p.progress || p.progress.stage === "queued")) return { stage: "queued", fraction: 0 };
+  // A queued file mustn't hide another recording that is still advancing.
+  const blockedBy = unsaved.every(p => p.blockedBy || !p.progress || p.progress.stage === "queued")
+    ? unsaved.find(p => p.blockedBy)?.blockedBy : undefined;
+  if (unsaved.every(p => !p.progress || p.progress.stage === "queued")) return { stage: "queued", fraction: 0, ...(blockedBy && { blockedBy }) };
   const total = parts.reduce((sum, p) => sum + p.duration, 0);
   const fraction = parts.reduce((sum, p) => sum + p.duration * (p.progress?.fraction ?? 0), 0) / total;
   const remaining = parts.every(p => p.progress?.remainingSeconds !== undefined)
     ? parts.reduce((sum, p) => sum + p.progress!.remainingSeconds!, 0) : undefined;
   const stage = parts.some(p => p.progress?.stage === "transcribing") ? "transcribing" : "aligning";
-  return { stage, fraction: Math.min(1, fraction), ...(remaining !== undefined && { remainingSeconds: remaining }) };
+  return { stage, fraction: Math.min(1, fraction), ...(blockedBy && { blockedBy }), ...(remaining !== undefined && { remainingSeconds: remaining }) };
 }
 
 /** A media asset's transcription tasks, including ones from older servers that named it only in the instruction. */

@@ -15,6 +15,10 @@ function roughDuration(seconds: number) {
 /** Where a running transcription stands, as evidence: "aligning words, 33% done, about 37 min left". */
 export function transcriptionNote(progress: Task["progress"]): string {
   if (!progress) return "still being made";
+  if (progress.blockedBy) {
+    const resource = progress.blockedBy === "disk" ? "disk space" : "memory";
+    return `waiting for ${resource}. Transcription will resume automatically when enough is available. Do not poll or retry until then`;
+  }
   if (progress.stage === "queued") return "waiting its turn behind other audio work";
   // A transcript is readable once it has its words, so while those are made the figure is theirs alone.
   const { fraction, remainingSeconds } = progress.stage === "transcribing" && progress.words ? progress.words : progress;

@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isLinkedMedia, mediaFilePath } from "@scarlet/render";
-import type { Render } from "@scarlet/shared";
+import type { Render, ResourcePressure, StorageDisk } from "@scarlet/shared";
 import { newId, spanningSections, stableStringify, timelineDuration, type Project, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -14,7 +14,7 @@ import { errorMessage } from "../util.js";
 import { logActivity } from "./activity.js";
 import { autoSaveHostRender } from "../devices/export.js";
 import { editorFirst } from "./editorFirst.js";
-import { effectiveRenderLimits, engineMemoryLine, renderConcurrency } from "./machine.js";
+import { availableMemory, effectiveRenderLimits, engineMemoryLine, renderConcurrency, type RenderLimits } from "./machine.js";
 import { PlaybackLevels } from "./playbackLevels.js";
 import { pictureLane } from "./pictureWork.js";
 import { quietProgress } from "./progressSave.js";
@@ -46,6 +46,7 @@ import { previewPictures } from "./previewPictures.js";
 import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
+type MediaHold = "memory" | "disk";
 type SourceWindow = { ranges: readonly TimeRange[]; settings?: Project["settings"]; checkFullPreview?: boolean };
 
 function sourceWindow(input: Pick<RenderInput, "kind" | "range" | "playbackSection" | "projectSettings">): SourceWindow | undefined {
@@ -139,10 +140,11 @@ export class RenderQueue {
   private waitingForPicture = false;
   private cacheDisk?: "checking" | "waiting";
   private samplingDisk = false;
+  private resources: ResourcePressure = {};
   private memoryReport?: { at: number; level: number };
   private pressure = new AbortController();
   private preparation = new AbortController();
-  private readonly mediaWaiters = new Set<() => void>();
+  private readonly mediaWaiters = new Map<() => void, (reason: MediaHold) => void>();
   private readonly pausedBatches = new Set<() => void>();
   private readonly versions = new Map<string, RenderVersion>();
   /** The source files looked up for the keys being worked out now (`withSources`). */
@@ -930,16 +932,25 @@ export class RenderQueue {
   }
 
   /** A claimed transcription stays visible and cancellable while its model and scratch files wait. */
-  async waitForMediaRoom(projectId: string, signal: AbortSignal) {
+  async waitForMediaRoom(projectId: string, signal: AbortSignal, onChange?: (reason?: MediaHold) => void) {
+    let previous: MediaHold | undefined;
+    const report = (reason?: MediaHold) => {
+      if (reason === previous) return;
+      previous = reason;
+      onChange?.(reason);
+    };
     signal.throwIfAborted();
-    while (effectiveRenderLimits(this.ctx.settings()).criticalMemory || !this.canStartCache(projectId)) {
+    for (;;) {
+      const reason = effectiveRenderLimits(this.ctx.settings()).criticalMemory ? "memory" : !this.canStartCache(projectId) ? "disk" : undefined;
+      report(reason);
+      if (!reason) return;
       await new Promise<void>(resolve => {
         const wake = () => {
           this.mediaWaiters.delete(wake);
           signal.removeEventListener("abort", wake);
           resolve();
         };
-        this.mediaWaiters.add(wake);
+        this.mediaWaiters.set(wake, report);
         signal.addEventListener("abort", wake, { once: true });
       });
       signal.throwIfAborted();
@@ -958,6 +969,37 @@ export class RenderQueue {
     return false;
   }
 
+  /** The first open project starts a single read for the library. All windows share the regular machine ticks. */
+  resourceSnapshot(): ResourcePressure {
+    if (!this.ctx.bus.listenerCount("resources.changed")) {
+      this.reportMemory(effectiveRenderLimits(this.ctx.settings()));
+      if (!this.samplingDisk && !this.waitingForCacheSpace) void this.ctx.track(this.sampleDisk(false));
+    }
+    return this.resources;
+  }
+
+  private reportMemory(limits: RenderLimits) {
+    // Admission also stops while a Mac sample is missing or stale. That alone isn't a measured shortage.
+    if (limits.criticalMemory && availableMemory() === undefined) return;
+    const memory = limits.criticalMemory ? "critical" : limits.lowMemory ? "low" : undefined;
+    if (this.resources.memory === memory) return;
+    const { disk } = this.resources;
+    this.resources = { ...(disk && { disk }), ...(memory && { memory }) };
+    this.ctx.bus.emit("resources.changed", this.resources);
+  }
+
+  private reportDisk(sample: StorageDisk | undefined) {
+    if (!sample || this.ctx.shutdown.aborted) return;
+    const { freeBytes } = sample;
+    const level = freeBytes < CRITICAL_DISK_BYTES ? "critical" : sample.low ? "low" : undefined;
+    const { disk, memory } = this.resources;
+    // Report exact counts once per 64 MiB band, including every change in the rounded space to free.
+    const band = 64 * 1024 ** 2;
+    if (disk?.level === level && (!disk || Math.floor(disk.freeBytes / band) === Math.floor(freeBytes / band))) return;
+    this.resources = { ...(memory && { memory }), ...(level && { disk: { level, freeBytes, criticalBytes: CRITICAL_DISK_BYTES } }) };
+    this.ctx.bus.emit("resources.changed", this.resources);
+  }
+
   private async checkCacheSpace(cleanup?: { projectId?: string }) {
     this.cacheDisk = "checking";
     try {
@@ -972,6 +1014,7 @@ export class RenderQueue {
           .catch(error => this.ctx.log(`[storage] couldn’t make room for renders: ${errorMessage(error)}`));
       }
       const disk = await libraryDisk(this.ctx);
+      this.reportDisk(disk);
       this.cacheDisk = !disk || disk.freeBytes < CRITICAL_DISK_BYTES ? "waiting" : undefined;
       if (!this.cacheDisk && !this.ctx.shutdown.aborted) {
         this.updateWorkers();
@@ -985,11 +1028,14 @@ export class RenderQueue {
 
   // Space can run out during a long encode even if no new jobs arrive. Sample off
   // the engine thread, at most once per resource tick and with one lookup in flight.
-  private async sampleActiveDisk() {
+  private async sampleDisk(active: boolean) {
     this.samplingDisk = true;
     try {
       const disk = await libraryDisk(this.ctx);
-      if (this.ctx.shutdown.aborted || this.waitingForCacheSpace || !disk || disk.freeBytes >= CRITICAL_DISK_BYTES) return;
+      if (this.ctx.shutdown.aborted || this.waitingForCacheSpace) return;
+      this.reportDisk(disk);
+      // Looking at an idle project must never start eviction or pause workers.
+      if (!active || !disk || disk.freeBytes >= CRITICAL_DISK_BYTES) return;
       const projectId = this.running.values().next().value?.job.projectId;
       await this.checkCacheSpace({ projectId });
     } finally {
@@ -1001,8 +1047,9 @@ export class RenderQueue {
   onMemoryChange() {
     if (this.ctx.shutdown.aborted) return;
     if (this.cacheDisk === "waiting") void this.ctx.track(this.checkCacheSpace());
-    else if (!this.waitingForCacheSpace && !this.samplingDisk && this.ctx.pending.size) {
-      void this.ctx.track(this.sampleActiveDisk());
+    else if (!this.waitingForCacheSpace && !this.samplingDisk) {
+      const active = this.ctx.pending.size > 0;
+      if (active || this.ctx.bus.listenerCount("resources.changed")) void this.ctx.track(this.sampleDisk(active));
     }
     this.updateWorkers();
     this.pump();
@@ -1011,6 +1058,7 @@ export class RenderQueue {
   private updateWorkers() {
     const limits = effectiveRenderLimits(this.ctx.settings());
     const disk = this.waitingForCacheSpace;
+    this.reportMemory(limits);
     // Log changes immediately, and keep a recent sample during active work even
     // when no HTTP request completes. Do not log idle healthy samples.
     const level = limits.criticalMemory ? 2 : limits.lowMemory ? 1 : 0;
@@ -1024,10 +1072,13 @@ export class RenderQueue {
     }
     if (disk || limits.lowMemory) this.preparation.abort();
     else if (this.preparation.signal.aborted) this.preparation = new AbortController();
-    if (disk || limits.criticalMemory) this.pressure.abort();
-    else {
+    if (disk || limits.criticalMemory) {
+      this.pressure.abort();
+      // One hold can replace the other without waking the work in between.
+      for (const report of this.mediaWaiters.values()) report(limits.criticalMemory ? "memory" : "disk");
+    } else {
       if (this.pressure.signal.aborted) this.pressure = new AbortController();
-      for (const wake of this.mediaWaiters) wake();
+      for (const wake of this.mediaWaiters.keys()) wake();
     }
     pictureLane(this.ctx).memoryChanged(limits);
     sourcePreviewMemoryChanged(this.ctx, limits);

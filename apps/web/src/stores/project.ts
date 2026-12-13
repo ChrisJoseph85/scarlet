@@ -11,6 +11,7 @@ import type {
   ProjectSummary,
   Render,
   RenderRequest,
+  ResourcePressure,
   RunChoice,
   SpeakerProgress,
   Task,
@@ -22,7 +23,7 @@ import type {
   WsEvent,
 } from "@scarlet/shared";
 import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline } from "@scarlet/timeline";
-import { api, errorMessage } from "../lib/client";
+import { activeDevice, api, errorMessage } from "../lib/client";
 import { syncServerUnkept } from "../lib/keptEdits";
 import { reportPlaybackRenderProgress } from "../lib/playbackProgress";
 import { subscribeProject } from "../lib/realtime";
@@ -42,6 +43,8 @@ type Status = "idle" | "loading" | "ready" | "error";
 
 export interface ProjectData {
   playbackWindows?: boolean;
+  /** Live pressure on the computer hosting this project, never restored from a saved tab. */
+  resources?: ResourcePressure;
   id: string;
   project: Project;
   timeline: Timeline | null;
@@ -196,7 +199,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   let listRevision = 0;
   let listRequest: { client: typeof api; job: Promise<void> } | undefined;
   const editingRequests = new Map<string, Promise<void>>();
-  let opening: { id: string; events: WsEvent[]; imports: MediaAsset[] } | undefined;
+  let opening: { id: string; device: string; events: WsEvent[]; imports: MediaAsset[] } | undefined;
+  let resourceDevice: string | undefined;
   const eventLookups = new Map<string, Promise<void>>();
   /** The runs whose steps the open project's pages have asked for, each with the fullest read asked. */
   let askedEvents: { project: string; scopes: Record<string, "all" | "conversation"> } | undefined;
@@ -526,16 +530,21 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       // A read of the working cut that is out was asked before this one: its answer is dropped, so none waits on it.
       headRead = undefined;
       const request = ++projectLoad;
-      const same = get().current?.id === id;
+      const current = get().current;
+      const same = current?.id === id;
+      if (current?.resources && resourceDevice !== activeDevice) patch(current.id, () => ({ resources: undefined }));
       const restored = !same && tab?.workspace?.id === id ? tab.workspace : undefined;
       const readAt = heldProject.tick();
       if (!same) {
         // Restore the entire tab together. A first visit still holds the outgoing editor inert.
         versionLookup = undefined;
         set({ status: restored ? "ready" : "loading", error: null, errorStatus: null, errorCode: null,
-          current: restored ? { ...restored, loadRevision: request } : tab ? get().current : null, trashedProject: null });
+          current: restored ? { ...restored, resources: undefined, loadRevision: request } : tab ? get().current : null, trashedProject: null });
       }
-      const pending = { id, events: [] as WsEvent[], imports: [] as MediaAsset[] };
+      // A second read can reuse the first subscription. Its pressure report is not in the workspace response.
+      const events: WsEvent[] = opening?.id === id && opening.device === activeDevice
+        ? opening.events.filter(e => e.type === "project.resources") : [];
+      const pending = { id, device: activeDevice, events, imports: [] as MediaAsset[] };
       opening = pending;
       // What arrived while the project was being read is applied on top of the read.
       const replayPending = () => {
@@ -578,7 +587,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         set({
           status: "ready", error: null, errorStatus: null, errorCode: null,
           current: {
-            id, project, timeline, ...playback, playbackWindows: detail.playbackWindows,
+            id, project, timeline, ...playback, playbackWindows: detail.playbackWindows, resources: prev?.resources,
             changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [],
             learningsStatus: prev?.learnings ? undefined : "loading",
             // Keep the hand-off links with the held totals so a reconnect never counts a child twice.
@@ -724,6 +733,12 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       }
       if (!("projectId" in ev) || !cur || ev.projectId !== cur.id) return;
       switch (ev.type) {
+        case "project.resources": {
+          const resources = ev.resources.disk || ev.resources.memory ? ev.resources : undefined;
+          resourceDevice = activeDevice;
+          if (resources || cur.resources) patch(cur.id, () => ({ resources }));
+          break;
+        }
         case "project.updated": {
           const project = takeProject(cur, ev.project);
           if (!project) break;

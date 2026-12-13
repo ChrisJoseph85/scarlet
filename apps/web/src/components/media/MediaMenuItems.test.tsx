@@ -294,6 +294,19 @@ it("shows caching progress line and transcription status on the Media button", a
   expect(micBtn.title).toBe("Media · Transcribing 62%");
 });
 
+it("says what transcription is waiting for until it resumes, even with another file queued", async () => {
+  const cam = video("cam", { transcriptId: undefined });
+  const other = video("other", { transcriptId: undefined });
+  const queued = { ...transcription("other", "queued"), progress: { stage: "queued" as const, fraction: 0 } };
+  const blocked = { ...transcription("cam", "running"), progress: { stage: "aligning" as const, fraction: 0.45, blockedBy: "memory" as const } };
+  const button = await show([cam, other], [blocked, queued]);
+  expect(button.title).toBe("Media · Waiting for memory");
+  expect(button.getAttribute("aria-description")).toBe("Waiting for memory");
+  const running = { ...blocked, progress: { ...blocked.progress, blockedBy: undefined } };
+  const resumed = await show([cam], [running]);
+  expect(resumed.title).toBe("Media · Transcribing 45%");
+});
+
 it("reads the caches once at a time, and once more for a change that came meanwhile", async () => {
   await show([video("cam")]);
   await act(async () => root.render(null));

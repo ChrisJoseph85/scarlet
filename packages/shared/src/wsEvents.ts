@@ -17,6 +17,17 @@ export const SpeakerProgress = z.object({
 });
 export type SpeakerProgress = z.infer<typeof SpeakerProgress>;
 
+/** Current pressure on the computer hosting the project. An empty snapshot clears earlier warnings. */
+export const ResourcePressure = z.object({
+  disk: z.object({
+    level: z.enum(["low", "critical"]),
+    freeBytes: z.number().int().nonnegative(),
+    criticalBytes: z.number().int().positive(),
+  }).optional(),
+  memory: z.enum(["low", "critical"]).optional(),
+});
+export type ResourcePressure = z.infer<typeof ResourcePressure>;
+
 export const BranchSummary = z.object({
   branchId: Id.optional(),
   name: z.string(),
@@ -27,6 +38,7 @@ export type BranchSummary = z.infer<typeof BranchSummary>;
 
 export const WsEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("project.subscribed"), projectId: Id, found: z.boolean() }),
+  z.object({ type: z.literal("project.resources"), projectId: Id, resources: ResourcePressure }),
   z.object({ type: z.literal("project.updated"), projectId: Id, project: Project }),
   z.object({ type: z.literal("branch.historyMoved"), projectId: Id, branchId: Id.optional(), from: z.string(), to: z.string() }),
   z.object({ type: z.literal("branches.updated"), projectId: Id, branches: z.array(BranchSummary) }),

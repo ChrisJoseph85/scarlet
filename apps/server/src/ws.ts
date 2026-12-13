@@ -1,7 +1,7 @@
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { LIVE_DICTATION_PATH, WsClientMessage, type WsEvent } from "@scarlet/shared";
+import { LIVE_DICTATION_PATH, WsClientMessage, type ResourcePressure, type WsEvent } from "@scarlet/shared";
 import { bearerToken, isEditorSession, resolveToken } from "./auth.js";
 import type { Ctx } from "./context.js";
 import { PEER_HEADER, peerMediaValue } from "./devices/origin.js";
@@ -59,6 +59,12 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
     const editor = !peer && isEditorSession(ctx, token);
     wss.handleUpgrade(req, socket, head, (ws) => {
       const client: Client = { ws, projects: new Set(), alive: true, peer, editor };
+      const sendResources = (projectId: string, resources: ResourcePressure) => {
+        ws.send(JSON.stringify({ type: "project.resources", projectId, resources } satisfies WsEvent));
+      };
+      const onResources = (resources: ResourcePressure) => {
+        if (ws.readyState === ws.OPEN) for (const id of client.projects) sendResources(id, resources);
+      };
       clients.add(client);
       ctx.log(`[ws] a client connected (${clients.size} open)`);
       ws.on("message", (data) => {
@@ -85,21 +91,28 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
             ctx.log(`[ws] a client ${found ? "follows" : "asked to follow an unknown project,"} ${m.projectId}`);
             if (found) {
               keepGraphicsReady(ctx, m.projectId);
+              const resources = ctx.renders.resourceSnapshot();
+              if (!client.projects.size) ctx.bus.on("resources.changed", onResources);
               client.projects.add(m.projectId);
               ws.send(JSON.stringify({ type: "media.speakerProgress", projectId: m.projectId, active: ctx.speakers.progressFor(m.projectId) } satisfies WsEvent));
+              sendResources(m.projectId, resources);
             } else ws.send(JSON.stringify({ type: "error", message: `no project ${m.projectId}` }));
             ws.send(JSON.stringify({ type: "project.subscribed", projectId: m.projectId, found } satisfies WsEvent));
-          } else if (m.type === "unsubscribe") client.projects.delete(m.projectId);
-          else if (m.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
+          } else if (m.type === "unsubscribe") {
+            client.projects.delete(m.projectId);
+            if (!client.projects.size) ctx.bus.off("resources.changed", onResources);
+          } else if (m.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
         } catch (error) {
           ctx.log(`[ws] couldn’t handle a client’s message: ${error instanceof Error ? error.message : String(error)}`);
         }
       });
       ws.on("pong", () => (client.alive = true));
       ws.on("close", (code) => {
+        ctx.bus.off("resources.changed", onResources);
         if (clients.delete(client)) ctx.log(`[ws] a client disconnected with code ${code} (${clients.size} open)`);
       });
       ws.on("error", (error) => {
+        ctx.bus.off("resources.changed", onResources);
         if (clients.delete(client)) ctx.log(`[ws] a client’s connection failed: ${error.message} (${clients.size} open)`);
       });
     });

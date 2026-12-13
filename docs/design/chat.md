@@ -2,6 +2,8 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
+A live edit waiting on transcription says when it needs disk space or memory. Once the hold clears, the usual progress returns. The stage history and live step name checks such as lip sync even when a model sends them through a shared tool (2026-12-12).
+
 By default, Enter sends a message and Shift+Enter starts a new line. With Ctrl+Enter (⌘Enter on Mac) selected in Settings → Shortcuts, Enter starts a new line. Enter and Tab still complete skill and style names, and a complete command follows the chosen send shortcut.
 
 While files are transferring into a project, typing a request that will wait for them shows “Send now. Scarlet will start after the transfer finishes.” inside the message box. After sending, the box says “Request queued until the transfer finishes.” while the transfer holds the request. An open conversation keeps its existing queue status instead. Notes, answers and revisions keep their usual prompts.

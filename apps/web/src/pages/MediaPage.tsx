@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
 import { activeDevice, api, errorMessage, IS_DESKTOP, IS_MOCK } from "../lib/client";
+import { useFailedPicture } from "../lib/useFailedPicture";
 import { failureReason } from "../lib/threads";
 import { desktop } from "../lib/desktop";
 import { connectors } from "../lib/connectors";
@@ -15,6 +16,7 @@ import { notesByFile } from "./simple/NotesMode";
 import { isLink } from "../lib/pendingImports";
 import { useMediaDragStore } from "../stores/mediaDrag";
 import { useProjectStore } from "../stores/project";
+import { ResourceWarning } from "../components/media/ResourceWarning";
 import { ImportTranscriptionNotice, RetranscribeCorner, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
 import { UploadList, type useUploader } from "../components/media/UploadDropzone";
 import { ImportProgress, preparationStep } from "../components/media/ImportProgress";
@@ -36,8 +38,8 @@ import { ReportLink } from "../components/shell/ReportLink";
 const AUDIO_WAVE_HEIGHTS = [10, 22, 14, 30, 24, 12, 28, 34, 18, 26, 15, 20, 11];
 
 function Thumb({ m, variant = "card", firstRow = false }: { m: MediaAsset; variant?: "card" | "still"; firstRow?: boolean }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => { setFailed(false); }, [m.path, m.missing]);
+  const [failed, setFailed] = useFailedPicture();
+  useEffect(() => { setFailed(undefined); }, [m.path, m.missing, setFailed]);
   if (m.missing) {
     return (
       <div className={`media-thumb media-glyph is-missing ${m.kind}`}>
@@ -61,7 +63,7 @@ function Thumb({ m, variant = "card", firstRow = false }: { m: MediaAsset; varia
       </div>
     );
   }
-  if (failed) {
+  if (failed === m.id) {
     return (
       <div className={`media-thumb media-glyph ${m.kind}${isPreparingMedia(m) ? " is-reading" : ""}`}>
         <Icon name={m.kind === "video" ? "film" : "image"} size={variant === "still" ? 16 : 20} />
@@ -70,7 +72,7 @@ function Thumb({ m, variant = "card", firstRow = false }: { m: MediaAsset; varia
     );
   }
   const width = variant === "still" ? 320 : 640;
-  return <img src={api.frameUrl(m.id, thumbTime(m), width)} alt="" draggable={false} className="media-thumb object-cover bg-black" loading={firstRow ? "eager" : "lazy"} onError={() => setFailed(true)} />;
+  return <img src={api.frameUrl(m.id, thumbTime(m), width)} alt="" draggable={false} className="media-thumb object-cover bg-black" loading={firstRow ? "eager" : "lazy"} onError={() => setFailed(m.id)} />;
 }
 
 /** The second a thumbnail shows: one second in, or the middle of a shorter clip. A still has only its first frame. */
@@ -463,6 +465,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
         headerControls && <div className="mb-2 flex flex-wrap items-center justify-end gap-2">{headerControls}</div>
       )}
       <p id="media-file-types" className="sr-only">{MEDIA_FORMAT_HINT}</p>
+      <ResourceWarning />
       {notice && <ImportTranscriptionNotice policy={importTranscription} />}
       {localImport && (
         <div className="card mb-3 px-3 py-2.5">

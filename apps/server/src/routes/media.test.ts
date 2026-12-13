@@ -69,6 +69,22 @@ it("removes an interrupted multipart upload if space runs low without a declared
   expect((await send(16)).status).toBe(201);
 });
 
+it("includes only a running transcription's current resource hold in media status", async () => {
+  const { app, ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "voice", kind: "audio", name: "Voice", path: "voice.wav", duration: 3 }, "ready");
+  const task = createTask(ctx, { projectId: project.id, kind: "transcribe", agent: "api", instruction: "Transcribe Voice", state: "running",
+    context: { mediaId: "voice" }, createdBy: { type: "scarlet", name: "Scarlet" } });
+  const client = new ScarletClient({ baseUrl: "https://engine.invalid", token: accessToken(ctx), fetch: (url, init) => app.request(String(url), init) });
+  const status = async () => (await client.mediaStatus(project.id, ["voice"], true, ctx.shutdown)).transcriptions?.voice;
+  const progress = { stage: "queued", fraction: 0, blockedBy: "memory" } as const;
+  saveTask(ctx, { ...task, progress });
+  expect(await status()).toEqual({ id: task.id, state: "running", progress });
+  saveTask(ctx, { ...task, progress: { stage: "transcribing", fraction: .2 } });
+  expect(await status()).toEqual({ id: task.id, state: "running" });
+  saveTask(ctx, { ...task, state: "cancelled", progress });
+  expect(await status()).toEqual({ id: task.id, state: "cancelled" });
+});
+
 it("serves the same resampled peaks for synchronization, including full-precision legacy samples", async () => {
   const { app, ctx } = workspace;
   ctx.paths.ensureProject(project.id);

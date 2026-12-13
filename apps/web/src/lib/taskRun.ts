@@ -2,7 +2,7 @@ import { createdMixOf, DialogueScanPage, offersExport, requestText, type Task, t
 import { cutSummary, mergeRanges, type Change, type TimeRange } from "@scarlet/timeline";
 import { appliedEditSummary } from "../components/review/cutReviewDetails";
 import { clock, lengthLabel, parseTimestamp, plural, tokenLabel } from "./format";
-import { editConfirmation, inputMediaIds, taskChatText, toolName, waitLabels, waitTools } from "./taskActivity";
+import { editConfirmation, inputMediaIds, taskChatText, toolInput, toolName, waitLabels, waitTools } from "./taskActivity";
 
 /**
  * One agent run, shown the way Codex shows its work: short updates from the agent and one line per
@@ -26,11 +26,6 @@ export function runIsActive(task: Task) {
   return isActiveTask(task.state);
 }
 
-function input(event: TaskEvent): Record<string, unknown> {
-  const value = event.data?.input;
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
-
 /** The places a batch call lists, for tools that take a batch. */
 function listed(args: Record<string, unknown>) {
   const { windows, times, ranges } = args;
@@ -39,7 +34,7 @@ function listed(args: Record<string, unknown>) {
 
 /** How many places one call looked at, for tools that take a batch. */
 function places(event: TaskEvent) {
-  const args = input(event);
+  const args = toolInput(event);
   const { count, wholePicture } = args;
   const list = listed(args);
   // One inspection can check several consecutive cuts.
@@ -60,7 +55,7 @@ function spans(event: TaskEvent): TimeRange[] {
     const end = seconds(v.to ?? v.end);
     return { start, end: end !== undefined && end > start ? end : start };
   };
-  const args = input(event);
+  const args = toolInput(event);
   return (listed(args) ?? [args]).map(span).filter((s): s is TimeRange => !!s);
 }
 
@@ -115,7 +110,7 @@ const toolSteps: Record<string, StepSpec> = {
   timeline_join_audit: { group: "joins", verb: "Checked", doing: "Checking", detail: n => n > 1 ? `${n} joins` : "a join", once: true },
   transcript_get: transcript,
   transcript_search: { group: "search", verb: "Searched", doing: "Searching", once: true, detail: (n, _, first) => {
-    const query = n === 1 ? input(first).query : undefined;
+    const query = n === 1 ? toolInput(first).query : undefined;
     return typeof query === "string" && query.length <= 40 ? `the transcript for “${query}”` : n > 1 ? `the transcript ${n} times` : "the transcript";
   } },
   music_beats: { group: "music", verb: "Found", doing: "Finding", detail: () => "the beat of the music", once: true },
@@ -291,9 +286,9 @@ export function runItems(task: Task, events: readonly TaskEvent[], changes: read
     }
     if (event.type !== "tool") continue;
     const name = toolName(event);
-    const spec = toolSteps[name];
+    const spec = Object.hasOwn(toolSteps, name) ? toolSteps[name] : undefined;
     if (!spec) continue;
-    const args = input(event);
+    const args = toolInput(event);
     const waitKeys = waitTools[name] ? inputMediaIds(args).map(id => `${waitTools[name]}/${id}`) : [];
     // Calls that only collect work still being prepared are covered by the waiting row.
     if (waitKeys.some(key => waits.has(key))) continue;

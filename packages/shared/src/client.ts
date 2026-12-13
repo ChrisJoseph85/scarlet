@@ -271,7 +271,7 @@ export class ScarletClient extends ClientTransport {
     if (transcriptions) query.set("transcriptions", "1");
     return this.request<{
       media: MediaAsset[];
-      transcriptions?: Record<string, Pick<Task, "id" | "state" | "error">>;
+      transcriptions?: Record<string, Pick<Task, "id" | "state" | "error" | "progress">>;
     }>("GET", `/projects/${apiPathId(projectId)}/media?${query}`, undefined, { signal });
   }
   /** Chat receives opaque matches tied to this project and request. Only the engine resolves them to files. */

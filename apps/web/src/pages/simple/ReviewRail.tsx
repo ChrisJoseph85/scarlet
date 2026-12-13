@@ -7,6 +7,7 @@ import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNot
 import { AimRow, AimWords } from "../../components/review/AimRow";
 import { useStillTurn } from "../../components/review/QueuedImg";
 import { useCutFrame } from "../../components/review/previewFrame";
+import { useFailedPicture } from "../../lib/useFailedPicture";
 import { useNearView } from "../../lib/useNearView";
 import { EditVersion } from "../../components/review/ThreadEdits";
 import { Icon } from "../../components/ui/primitives";
@@ -88,14 +89,7 @@ function ReviewThumbnail({ src, onError }: { src: string; onError(src: string): 
 function ReviewPoster({ src, chat, outcome, working }: {
   src?: string; chat?: boolean; outcome?: PosterOutcome; working?: boolean;
 }) {
-  const [failed, setFailed] = useState<string>();
-  // Reconnecting to the same edit leaves the frame URL unchanged. Only retry failed pictures.
-  useLayoutEffect(() => {
-    if (!failed) return;
-    const retry = () => setFailed(undefined);
-    window.addEventListener("scarlet:reconnected", retry);
-    return () => window.removeEventListener("scarlet:reconnected", retry);
-  }, [failed]);
+  const [failed, setFailed] = useFailedPicture();
   const showWorking = !!working && !outcome;
   return <span className={showWorking ? "review-poster is-working" : "review-poster"} aria-hidden="true">
     <Icon name={chat ? "chat" : "film"} size={19} />

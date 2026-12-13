@@ -446,6 +446,57 @@ it("keeps saying a request is picking up where it left off until its first call,
   view.unmount();
 });
 
+it("shows the checks behind a working stage and explains a blocked transcript until it can start", () => {
+  const running: Task = { ...task, state: "running", summary: null, finishedAt: undefined };
+  const asset = { id: "cam", name: "camera.mp4", duration: 2800, status: "ready" } as MediaAsset;
+  const setProgress = (progress: Task["progress"]) => {
+    const audio: Task = { ...running, id: "audio", kind: "transcribe", context: { mediaId: asset.id }, progress };
+    act(() => useProjectStore.setState({ current: { id: task.projectId, tasks: [running, audio], media: [asset], taskEvents: {} } as ProjectData }));
+  };
+  const call = (name: string, args: object): TaskEvent => ({
+    type: "tool", text: "call_mcp_tool", data: { tool: "call_mcp_tool",
+      input: { ServerName: "scarlet", ToolName: "tool_call", Arguments: { name, arguments: args } } },
+  });
+  const thinking: TaskEvent = { type: "log", text: "", data: { kind: "reasoning" } };
+  const wait: TaskEvent = { type: "log", text: "", data: { kind: "media_wait", wait: "transcript", mediaId: asset.id } };
+  const checks: TaskEvent[] = [
+    { type: "log", text: "", data: { kind: "editor_progress", stage: "Sync and setup", activity: "Checking footage" } },
+    thinking, call("media_frame", { mediaId: asset.id, t: 2 }), call("lip_sync", { mediaId: asset.id }),
+  ];
+  const run = (events: TaskEvent[]) => <>
+    <div data-media><TranscriptLine asset={asset} available /></div>
+    <RunBundle task={running} events={events} changes={[]} showStages />
+  </>;
+  setProgress({ stage: "queued", fraction: 0, blockedBy: "disk" });
+  const view = render(run(checks));
+  const current = () => view.host.querySelector(".stage-live [role=status]")?.textContent;
+  try {
+    expect(current()).toBe("Checking the lip sync");
+    expect(view.host.querySelector(".stage-milestones")?.textContent).toContain("Looking at the picture at 0:02");
+    expect(view.host.querySelector("[data-media]")?.textContent).toContain("Waiting for disk space");
+    const direct = call("media_wait", { mediaIds: [asset.id], until: "transcribed" });
+    view.rerender(run([...checks, direct]));
+    expect(current()).toBe("Transcription needs more disk space");
+    view.rerender(run([...checks, direct, thinking]));
+    expect(current()).toBe("Transcription needs more disk space");
+    view.rerender(run([...checks, direct, call("lip_sync", { mediaId: asset.id }), thinking]));
+    expect(current()).toBe("Thinking");
+    view.rerender(run([...checks, wait, thinking]));
+    expect(current()).toBe("Transcription needs more disk space");
+    view.rerender(run([...checks, wait, thinking, call("transcript_get", { mediaId: asset.id })]));
+    expect(current()).toBe("Transcription needs more disk space");
+    setProgress({ stage: "queued", fraction: 0, blockedBy: "memory" });
+    expect(current()).toBe("Waiting for memory to transcribe");
+    setProgress({ stage: "transcribing", fraction: 0.2 });
+    expect(current()).toBe("Transcribing the recordings · 20%");
+    setProgress({ stage: "queued", fraction: 0, blockedBy: "disk" });
+    view.rerender(run([...checks, wait, { ...wait, data: { ...wait.data, done: true } }, thinking]));
+    expect(current()).toBe("Thinking");
+  } finally {
+    view.unmount();
+  }
+});
+
 it("treats small transcription advances as activity and skips queued or paused transcription", () => {
   vi.useFakeTimers();
   vi.stubGlobal("__TAURI_INTERNALS__", {});

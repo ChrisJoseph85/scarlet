@@ -459,6 +459,36 @@ describe("standalone media import and waiting", () => {
     }
   });
 
+  it("reports a resource hold at the media_wait deadline even before the first wait returns, and keeps readable words available", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    const held = { state: "running", progress: { stage: "queued", fraction: 0, blockedBy: "memory" } };
+    mock.state.extra = (req, res) => {
+      if (req.path === "/projects/prj_test/media") return reply(res, {
+        media: [wav, { ...wav, id: "m_held" }, { ...wav, id: "m_ready" }],
+        transcriptions: { [wav.id]: { ...held, id: "tsk_voice" }, m_held: { ...held, id: "tsk_held" }, m_ready: { ...held, id: "tsk_ready" } },
+      });
+      if (req.path.endsWith("/tasks/tsk_voice")) return reply(res, {
+        task: { id: "tsk_voice", state: "running", progress: { stage: "queued", fraction: 0, blockedBy: "disk" } },
+      });
+      if (req.path.endsWith("/tasks/tsk_ready")) return reply(res, {
+        task: { state: "running", progress: { stage: "aligning", blockedBy: "disk", words: { fraction: 1 } } },
+      });
+      return req.path.endsWith("/tasks/tsk_held");
+    };
+    try {
+      const result = await ok(c, "media_wait", { mediaIds: [wav.id, "m_held", "m_ready"], until: "transcribed", timeoutSeconds: 0.2 });
+      expect(jsonOf(result)).toMatchObject({ timedOut: true, media: [
+        { mediaId: wav.id, status: "ready", transcribed: false, timedOut: true, reason: expect.stringMatching(/disk space.*resume automatically.*do not poll or retry/i) },
+        { mediaId: "m_held", status: "ready", transcribed: false, timedOut: true, reason: expect.stringMatching(/memory.*resume automatically.*do not poll or retry/i) },
+        { mediaId: "m_ready", status: "ready", transcribed: true },
+      ] });
+      expect(textOf(result)).not.toContain("Continue with media_wait");
+      expect(mock.requests.filter(req => req.query.get("wait") === "transcript")).toHaveLength(3);
+    } finally {
+      await c.close();
+    }
+  });
+
   it("reports failures per ID without retrying failed transcription or starting paid work", async () => {
     const c = await connect({ allowProjectSwitch: true });
     mock.state.extra = (req, res) => req.path === "/projects/prj_test/media" && reply(res, {

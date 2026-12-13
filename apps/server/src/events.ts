@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { Db } from "./db.js";
-import type { WsEvent } from "@scarlet/shared";
+import type { ResourcePressure, WsEvent } from "@scarlet/shared";
 
 /**
  * Internal event bus. Everything that changes state publishes a WsEvent here;
@@ -9,6 +9,7 @@ import type { WsEvent } from "@scarlet/shared";
  */
 export interface BusEvents {
   ws: [WsEvent];
+  "resources.changed": [ResourcePressure];
   "render.finished": [{ renderId: string; projectId: string; state: "done" | "failed" | "cancelled" }];
   "task.queued": [{ taskId: string; projectId: string }];
 }
