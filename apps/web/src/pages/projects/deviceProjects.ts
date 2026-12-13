@@ -1,5 +1,7 @@
 import type { DeviceIdentity, LinkedDevicesView, ProjectSummary } from "@scarlet/shared";
-import { clientForDevice } from "../../lib/client";
+import { ScarletApiError } from "@scarlet/shared/clientTransport";
+import { clientForDevice, errorMessage } from "../../lib/client";
+import { setTrashMove, useLibraryTrash } from "../../stores/libraryTrash";
 import { useProjectStore } from "../../stores/project";
 import { closeTrashedTab, tabKey } from "../../stores/projectTabs";
 import { peerStatus } from "../../lib/deviceScope";
@@ -9,10 +11,42 @@ import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPat
 export type LibraryProject = ProjectSummary & { device?: DeviceIdentity; offline?: boolean; reconnecting?: boolean };
 export const libraryKey = (p: LibraryProject) => tabKey(p.id, p.device?.id);
 
-export async function trashLibraryProject(project: LibraryProject) {
-  if (project.device) await clientForDevice(project.device.id).deleteProject(project.id);
-  else await useProjectStore.getState().deleteProject(project.id);
-  closeTrashedTab(libraryKey(project));
+export async function trashLibraryProjects(projects: LibraryProject[]) {
+  // Reserve the entire selection before waiting for the first computer to answer.
+  const moves = new Map(useLibraryTrash.getState().moves);
+  const targets = projects.filter(p => {
+    const key = libraryKey(p);
+    if (moves.has(key)) return false;
+    moves.set(key, "moving");
+    return true;
+  });
+  if (targets.length) useLibraryTrash.setState({ moves });
+  const trashed: Pick<LibraryProject, "id" | "name" | "device">[] = [];
+  const failed = new Set<string>();
+  const errors: string[] = [];
+  for (const p of targets) {
+    const key = libraryKey(p);
+    try {
+      if (p.device) await clientForDevice(p.device.id).deleteProject(p.id);
+      else await useProjectStore.getState().deleteProject(p.id);
+    } catch (e) {
+      // Another window may have moved it first. Only count it as moved if this computer confirms it.
+      const missing = e instanceof ScarletApiError && e.status === 404;
+      const alreadyTrashed = missing && await clientForDevice(p.device?.id).trash()
+        .then(r => r.projects.some(item => item.id === p.id)).catch(() => false);
+      if (!alreadyTrashed) {
+        setTrashMove(key);
+        failed.add(key);
+        errors.push(`${p.name}: ${missing ? "This project is no longer available." : errorMessage(e)}`);
+        continue;
+      }
+      if (!p.device) void useProjectStore.getState().loadList();
+    }
+    closeTrashedTab(key);
+    trashed.push({ id: p.id, name: p.name, device: p.device });
+    setTrashMove(key, "moved");
+  }
+  return { trashed, failed, errors };
 }
 
 /** The library and sample offer the same destinations, including during startup. */

@@ -8,6 +8,7 @@ import { isEditableTarget } from "../../lib/hotkeys";
 import { plural } from "../../lib/format";
 import { Icon, Spinner } from "../ui/primitives";
 import { trashChanged } from "./TrashView";
+import { projectRestored } from "../../stores/libraryTrash";
 
 /** A project just moved to the Trash, and the computer it lives on (none: this one). */
 export interface TrashedNow { id: string; name: string; device?: DeviceIdentity }
@@ -84,6 +85,7 @@ function MoveNote({ last, onRestored }: { last: TrashMove; onRestored: () => voi
     for (const p of projects) {
       try {
         await (p.device ? clientForDevice(p.device.id) : localApi()).restoreProject(p.id);
+        projectRestored(p);
       } catch (e) {
         failed.push(p);
         errors.push(projects.length > 1 ? `${p.name}: ${errorMessage(e)}` : errorMessage(e));

@@ -12,6 +12,8 @@ import { dropTargets } from "../lib/dropTargets";
 import { pendingImports } from "../lib/pendingImports";
 import * as upload from "../lib/upload";
 import { createProject } from "@scarlet/timeline";
+import { ScarletApiError } from "@scarlet/shared/clientTransport";
+import { useLibraryTrash } from "../stores/libraryTrash";
 import type { DeviceProjects, LinkedDevicesView, ProjectSummary } from "@scarlet/shared";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
 import { useProjectStore } from "../stores/project";
@@ -535,8 +537,15 @@ it("selects visible projects across layouts and retries only failed bulk actions
     const tabs = library.slice(0, 4).map(p => projectTab(p));
     const places = new Map(tabs.map((tab, i) => [tab.key, { time: i + 1 }]));
     saveTabs({ tabs, places, grid: true, visible: tabs.map(tab => tab.key) });
-    remove.mockRejectedValueOnce(new Error("Project is busy"));
+    let fail!: () => void;
+    remove.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error("Project is busy")); }));
     await click(button("Move to Trash", bar()!));
+    expect(remove.mock.calls.flat()).toEqual(["A"]);
+    for (const id of ["A", "B", "C"]) {
+      expect(check(`Select ${id}`).closest(".project-entry")?.querySelector('[role="status"]')?.textContent).toBe("Moving to Trash…");
+    }
+    expect(check("Select D").closest(".project-entry")?.textContent).not.toContain("Moving to Trash");
+    await act(async () => fail());
     expect(container.querySelector("dialog")).toBeNull();
     expect(remove.mock.calls.flat()).toEqual(["A", "B", "C"]);
     // A new window must remember only the surviving projects and their clocks.
@@ -1087,6 +1096,7 @@ it("hides the devices dropdown and per-project device labels unless multiple dev
   } finally {
     await act(() => root.unmount());
     container.remove();
+    localStorage.removeItem("scarlet.projectDeviceFilter");
     localStorage.removeItem("scarlet.projectView");
     useProjectStore.setState(previous, true);
     vi.restoreAllMocks();
@@ -1130,7 +1140,7 @@ it("keeps incoming files on the local project row when a linked computer has the
   }
 });
 
-it("reads the Trash again as soon as a project on another computer goes to it, while the library still lists it", async () => {
+it("marks a linked project busy, hides it through stale refreshes and brings it back on Undo", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
@@ -1179,24 +1189,58 @@ it("reads the Trash again as soon as a project on another computer goes to it, w
     const local = projectTab(studioProjects[0]!);
     const remote = studioProjects.map(p => projectTab(p, studio.id));
     saveTabs({ tabs: [local, ...remote], places: new Map(), grid: false, visible: [] });
-    // From the project's own menu.
+    // The other computer can take a while to answer, then take longer to update its list.
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const move = studioApi.deleteProject.getMockImplementation()!;
+    studioApi.deleteProject.mockImplementationOnce(async id => { await pending; return move(id); });
     await tap(container.querySelector('[aria-label="Actions for Studio cut"]'));
     await tap(button("Move to Trash"));
     expect(studioApi.deleteProject).toHaveBeenCalledWith("prj_studio_0");
+    const entry = () => [...container.querySelectorAll(".project-entry")].find(el => el.textContent?.includes("Studio cut"));
+    expect(entry()?.querySelector('[role="status"]')?.textContent).toBe("Moving to Trash…");
+    expect(entry()?.querySelector("a, .project-actions")).toBeNull();
+    expect(entry()?.querySelector("input")?.disabled).toBe(true);
+    await tap(container.querySelector('[aria-label="Grid view"]'));
+    await tap(container.querySelector('[aria-label="Select all visible projects"]'));
+    expect(entry()?.querySelector("input")?.checked).toBe(false);
+    expect(container.querySelector(".library-selection-bar")?.textContent).toContain("2 selected");
+    await tap(button("Clear selection"));
+    expect(entry()?.querySelector(".project-actions")).toBeNull();
+    expect(studioApi.deleteProject).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    expect(entry()).toBeUndefined();
     expect(loadTabs().tabs.map(t => t.key)).toEqual([local.key, remote[1]!.key]);
     await vi.waitFor(() => expect(trashTab(1)).toBeTruthy());
     // Undo puts it back on the computer it lives on.
     await tap(button("Undo", container.querySelector(".trash-undo-note")!));
     expect(studioApi.restoreProject).toHaveBeenCalledWith("prj_studio_0");
+    expect(entry()?.querySelector("a")).toBeTruthy();
     await vi.waitFor(() => expect(container.querySelector('.library-trash-button[aria-label="Trash"]')).toBeTruthy());
     // And from a selection.
     await tap(container.querySelector('input[aria-label="Select B-roll pass"]'));
     await tap(button("Move to Trash", container.querySelector(".library-selection-bar")!));
     expect(studioApi.deleteProject).toHaveBeenCalledWith("prj_studio_1");
+    expect(container.querySelector('[aria-label="Select B-roll pass"]')).toBeNull();
     expect(loadTabs().tabs.map(t => t.key)).toEqual([local.key]);
     await vi.waitFor(() => expect(trashTab(1)).toBeTruthy());
+    // An old list can also arrive after the move was made in another window.
+    const stale = studioProjects[0]!;
+    const missing = new ScarletApiError(404, "not_found", `project ${stale.id} not found`);
+    studioApi.deleteProject.mockRejectedValueOnce(missing).mockRejectedValueOnce(missing);
+    await tap(container.querySelector('[aria-label="Actions for Studio cut"]'));
+    await tap(button("Move to Trash"));
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Studio cut: This project is no longer available.");
+    expect(entry()?.querySelector("input")?.disabled).toBe(false);
+    trashed.push({ ...stale, deletedAt: new Date().toISOString(), purgeAt: new Date().toISOString() });
+    await tap(container.querySelector('[aria-label="Actions for Studio cut"]'));
+    await tap(button("Move to Trash"));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(entry()).toBeUndefined();
+    await vi.waitFor(() => expect(trashTab(2)).toBeTruthy());
   } finally {
     await act(() => root.unmount());
+    useLibraryTrash.setState({ moves: new Map() });
     container.remove();
     sessionStorage.removeItem("scarlet.projectTabs");
     localStorage.removeItem("scarlet.projectTabs");

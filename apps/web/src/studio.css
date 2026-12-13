@@ -334,6 +334,13 @@
 @keyframes project-activity-breathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
 .project-review, .project-format, .project-size, .project-date { font-size: 12px; color: var(--color-muted); }
 .project-review { min-width: 0; }
+.project-trashing { display: inline-flex; align-items: center; gap: 6px; color: var(--color-fg); }
+.project-trashing .project-activity-mark { margin-top: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .project-trashing .project-activity-mark[data-state="working"] { animation: none !important; }
+}
+.project-entry[data-trashing] .project-link { cursor: progress; }
+.project-entry[data-trashing] .project-link > :not(.project-review) { opacity: .55; }
 .project-format, .project-size, .project-date { font-family: var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .project-format { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .project-size { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; }

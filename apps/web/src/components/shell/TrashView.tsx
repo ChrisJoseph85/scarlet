@@ -3,6 +3,7 @@ import type { DeviceIdentity, TrashedProject } from "@scarlet/shared";
 import { clientForDevice, errorMessage, localApi } from "../../lib/client";
 import { fmtBytes, plural, trashedLine } from "../../lib/format";
 import { useProjectStore } from "../../stores/project";
+import { projectRestored } from "../../stores/libraryTrash";
 import { desktop } from "../../lib/desktop";
 import { invalidateStorageScan } from "../../lib/storage";
 import { ComputerIcon } from "../ui/ComputerIcon";
@@ -260,6 +261,7 @@ export function TrashView({
                   setBusy(trashKey(p));
                   try {
                     await clientFor(p).restoreProject(p.id);
+                    projectRestored(p);
                     onChange?.();
                     const willBeEmpty = items.length <= 1;
                     await Promise.all([refresh(!willBeEmpty), loadList()]);
