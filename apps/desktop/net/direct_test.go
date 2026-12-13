@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
 
@@ -157,7 +157,7 @@ func directTestStatus(selfID, peerID, peerIP string) *ipnstate.Status {
 		BackendState:   "Running",
 		CurrentTailnet: &ipnstate.TailnetStatus{MagicDNSSuffix: "tail-scale.ts.net"},
 		Self: &ipnstate.PeerStatus{
-			ID:           "n" + selfID, // placeholder overwritten below
+			ID:           tailcfg.StableNodeID(selfID),
 			HostName:     "scarlet-self",
 			DNSName:      "scarlet-self.tail-scale.ts.net.",
 			UserID:       10,
@@ -165,7 +165,7 @@ func directTestStatus(selfID, peerID, peerIP string) *ipnstate.Status {
 		},
 		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
 			peerKey: {
-				ID:           "n" + peerID,
+				ID:           tailcfg.StableNodeID(peerID),
 				HostName:     "scarlet-peer",
 				DNSName:      "scarlet-peer.tail-scale.ts.net.",
 				UserID:       10,
@@ -257,10 +257,6 @@ func TestDirectDialPreferAndFailover(t *testing.T) {
 	}
 
 	st := directTestStatus("SELF1", "PEER1", "100.64.0.2")
-	st.Self.ID = "SELF1"
-	for _, p := range st.Peer {
-		p.ID = "PEER1"
-	}
 	var tsnetCalled atomic.Int32
 	localNode := &Node{
 		cfg: Config{
