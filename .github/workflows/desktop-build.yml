@@ -49,17 +49,17 @@ jobs:
       matrix:
         include:
           - name: Windows x64
-            os: windows-latest
+            os: blacksmith-4vcpu-windows-2025
             sign: ${{ inputs.windows_signing }}
             triple: x86_64-pc-windows-msvc
             arch: x64
           - name: macOS Apple Silicon
-            os: macos-15
+            os: blacksmith-6vcpu-macos-15
             sign: ${{ inputs.release }}
             triple: aarch64-apple-darwin
             arch: arm64
           - name: macOS Intel
-            os: macos-15-intel
+            os: blacksmith-6vcpu-macos-15
             sign: ${{ inputs.release }}
             triple: x86_64-apple-darwin
             arch: x86_64

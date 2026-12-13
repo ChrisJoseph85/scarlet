@@ -31,12 +31,12 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   version:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       version: ${{ steps.number.outputs.version }}
       signing: ${{ steps.number.outputs.signing }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: useblacksmith/checkout@v1 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -100,7 +100,7 @@ jobs:
   publish:
     needs: [version, build, linux, ci]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed')
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     environment: release
     permissions:
       contents: write
@@ -110,7 +110,7 @@ jobs:
       group: publish-desktop-stable
       queue: max
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: useblacksmith/checkout@v1 # v4.4.0
         with:
           persist-credentials: false
       # The signer alone is installed below, without scripts.

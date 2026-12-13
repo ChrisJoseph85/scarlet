@@ -16,10 +16,10 @@ jobs:
   fast:
     name: Build, type-check and smoke tests
     if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: useblacksmith/checkout@v1 # v4.4.0
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup

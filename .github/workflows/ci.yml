@@ -13,15 +13,15 @@ jobs:
       matrix:
         include:
           - name: Linux
-            os: ubuntu-latest
+            os: blacksmith-4vcpu-ubuntu-2604
           - name: macOS
-            os: macos-26
+            os: blacksmith-6vcpu-macos-26
             # Every PR compiles and tests the desktop shell on both macOS and Windows.
             rust: always
           # Opening a library on Windows sets its access rules through PowerShell, so the engine's tests take
           # several times as long there as anywhere else. They run sharded beside the rest.
           - name: Windows
-            os: windows-latest
+            os: blacksmith-4vcpu-windows-2025
             rust: always
     env:
       RUST_TESTS: ${{ matrix.rust == 'always' }}
@@ -146,7 +146,7 @@ jobs:
 
   windows-engine-shard:
     name: Windows engine (${{ matrix.shard }}/3)
-    runs-on: windows-latest
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -209,7 +209,7 @@ jobs:
   # Single summary check preserving the required branch-protection context name across all Windows engine shards.
   windows-engine:
     name: Build and test (Windows engine)
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 5
     needs: [windows-engine-shard]
     if: always()
