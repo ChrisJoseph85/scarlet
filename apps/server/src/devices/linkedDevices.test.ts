@@ -198,6 +198,39 @@ it("refreshes an unchanged catalog quietly but announces a renamed project", asy
   } finally { vi.useRealTimers(); }
 });
 
+it("removes a trashed project from the linked catalog even when an earlier read finishes late", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const { project: keep } = await studio.client.createProject({ name: "Keep" });
+  const remote = laptop.remote(studio.links);
+  await vi.waitFor(async () => expect((await laptop.links.catalogs())[0]!.projects).toHaveLength(2));
+  const before = await studio.client.projects();
+  const request = laptop.links.request.bind(laptop.links);
+  const reads: ((response: Response) => void)[] = [];
+  vi.spyOn(laptop.links, "request").mockImplementation((peer, path, ...args) => path === "/api/projects" && reads.length < 2
+    ? new Promise<Response>(resolve => { reads.push(resolve); }) : request(peer, path, ...args));
+  const pending = laptop.links.catalogs();
+  await vi.waitFor(() => expect(reads).toHaveLength(1));
+  // Ordinary edits must not starve catalog refreshes while work continues.
+  await remote.updateProject(keep.id, { name: "Updated" });
+  const joined = laptop.links.catalogs();
+  expect(reads).toHaveLength(1);
+  await remote.deleteProject(project.id);
+  const cached = await laptop.links.catalogs({ allowStale: true });
+  reads[0]!(Response.json(before));
+  expect(cached[0]!.projects).toMatchObject([{ id: keep.id }]);
+  expect((await pending)[0]!.projects).toMatchObject([{ id: keep.id }]);
+  expect((await joined)[0]!.projects).toMatchObject([{ id: keep.id }]);
+  expect((await laptop.links.catalogs({ allowStale: true }))[0]!.projects).toMatchObject([{ id: keep.id }]);
+
+  // The refresh started by Trash can itself be late by the time Undo succeeds.
+  const afterTrash = await studio.client.projects();
+  await remote.restoreProject(project.id);
+  const restored = laptop.links.catalogs();
+  reads[1]!(Response.json(afterTrash));
+  expect((await restored)[0]!.projects).toHaveLength(2);
+});
+
 async function discovered() {
   const account = new Account();
   account.approve = account.tailnetEnabled = true;
@@ -2046,6 +2079,133 @@ it("forgets the last failed restart once another is asked, also while a manual c
   expect(asked.failures).toEqual([]);
   expect(asked.computers).toMatchObject([{ id: studio.links.id, ready: "1.5.0", restarting: true }]);
 }, 60000);
+
+it("stops only sends to the project and computer that confirmed Trash, even after Undo", async () => {
+  const { studio, laptop, account } = await paired();
+  const other = await machine("Office", account);
+  await other.links.signIn();
+  await linked(other.links, laptop.links);
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  other.ctx.repos.projects.insert({ ...createProject("Same ID"), id: project.id });
+  const { project: keep } = await studio.client.createProject({ name: "Keep" });
+  const file = join(laptop.root, "recording.mp4");
+  await writeFile(file, "footage");
+  const request = laptop.links.request.bind(laptop.links);
+  let refuse = true;
+  let chunk!: AbortSignal;
+  vi.spyOn(laptop.links, "request").mockImplementation(async (peer, path, init, options) => {
+    // Hold one upload on the wire and leave the rest waiting for the destination.
+    if (path.includes("/chunk?") && !chunk) {
+      chunk = init!.signal!;
+      await once(chunk, "abort");
+      throw chunk.reason;
+    }
+    if (chunk && path.startsWith("/send/") && path.endsWith("/open")) return new Response(null, { status: 503 });
+    if (refuse && path === "/api/projects/" + project.id && init?.method === "DELETE") {
+      return Response.json({ error: { code: "busy", message: "Try again" } }, { status: 409 });
+    }
+    return request(peer, path, init, options);
+  });
+  const sends = laptop.links.sends;
+  await sends.start(studio.links.id, project.id, [file], "editor");
+  await vi.waitFor(() => expect(chunk).toBeDefined());
+  await sends.start(studio.links.id, project.id, [file], "editor");
+  await sends.start(other.links.id, project.id, [file], "editor");
+  await sends.start(studio.links.id, keep.id, [file], "editor");
+  await vi.waitFor(() => expect(sends.list().map(s => s.state)).toEqual(["sending", "waiting", "waiting", "waiting"]));
+  sends.pause(sends.list()[1]!.id, true);
+  const remote = laptop.remote(studio.links);
+  await expect(remote.deleteProject(project.id)).rejects.toThrow("Try again");
+  expect(sends.list()).toHaveLength(4);
+  expect(chunk.aborted).toBe(false);
+  refuse = false;
+  await remote.deleteProject(project.id);
+  expect(chunk.aborted).toBe(true);
+  await remote.restoreProject(project.id);
+  expect(sends.list()).toMatchObject([
+    { destination: other.links.id, projectId: project.id },
+    { destination: studio.links.id, projectId: keep.id },
+  ]);
+  expect(laptop.ctx.db.prepare("SELECT id FROM linked_sends").all()).toHaveLength(2);
+});
+
+it("does not restart a send whose project went to Trash during the transfer announcement", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const file = join(laptop.root, "recording.mp4");
+  await writeFile(file, "footage");
+  const request = laptop.links.request.bind(laptop.links);
+  let release!: () => void;
+  vi.spyOn(laptop.links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (path === "/files-on-the-way" && init?.method === "POST") {
+      await new Promise<void>(resolve => { release = resolve; });
+      return new Response(null, { status: 204 });
+    }
+    return request(peer, path, init, options);
+  });
+  const queued = laptop.links.sends.start(studio.links.id, project.id, [file], "editor");
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await laptop.remote(studio.links).deleteProject(project.id);
+  release();
+  expect((await queued).sends).toEqual([]);
+});
+
+it.each(["online", "offline until polled", "offline until reconnect"])("stops a requested incoming video when its local project goes to Trash with the sender %s", async status => {
+  const { studio, laptop } = await paired();
+  const { project } = await laptop.client.createProject({ name: "Recut" });
+  const { project: shoot } = await studio.client.createProject({ name: "Shoot" });
+  const path = join(studio.root, "original.mp4");
+  await writeFile(path, "footage");
+  studio.ctx.repos.projects.putMedia(shoot.id, {
+    id: "med_original", name: "Recording.mp4", path, kind: "video", storage: "linked",
+  }, "ready");
+  const receive = laptop.links.incomingSends.receive.bind(laptop.links.incomingSends);
+  vi.spyOn(laptop.links.incomingSends, "receive").mockImplementation((peer, url, req) =>
+    url.pathname.endsWith("/open") ? Promise.resolve(new Response(null, { status: 503 })) : receive(peer, url, req));
+  const body = { source: studio.links.id, projectId: project.id,
+    videos: [{ source: "project", id: "med_original", importId: crypto.randomUUID() }] };
+  expect((await deviceRequest(laptop, "/receive", "POST", body)).status).toBe(202);
+  await vi.waitFor(() => expect(studio.links.sends.list()).toMatchObject([{ state: "waiting" }]));
+  const request = laptop.links.request.bind(laptop.links);
+  let offline = status !== "online";
+  const cancel = vi.spyOn(laptop.links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (offline && path.startsWith("/videos/sends")) throw new Error("offline");
+    return request(peer, path, init, options);
+  });
+  await laptop.client.deleteProject(project.id);
+  if (offline) {
+    expect(cancel.mock.calls.some(([, path, init]) => path.startsWith("/videos/sends/") && init?.method === "DELETE")).toBe(true);
+    await laptop.client.restoreProject(project.id);
+    expect(await laptop.links.videoRequests.list()).toEqual([]);
+    offline = false;
+    if (status === "offline until reconnect") laptop.links.videoRequests.retryCancellations(studio.links.id);
+    else expect(await laptop.links.videoRequests.list()).toEqual([]);
+  }
+  await vi.waitFor(() => expect(studio.links.sends.list()).toEqual([]));
+  expect(await laptop.links.videoRequests.list()).toEqual([]);
+  expect((await studio.client.media(shoot.id)).media).toHaveLength(1);
+});
+
+it("cancels a copying project move when its source goes to Trash and does not resume it on Undo", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const request = studio.links.request.bind(studio.links);
+  const offline = vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init) => {
+    if (path.startsWith("/move/")) throw new Error("offline");
+    return request(peer, path, init);
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  const { db } = studio.ctx;
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id)).toEqual({ worker: null }));
+  await studio.client.deleteProject(project.id);
+  expect(move.state).toBe("cancelled");
+  expect(db.prepare("SELECT id FROM linked_outgoing WHERE id=?").get(move.id)).toBeUndefined();
+  await studio.client.restoreProject(project.id);
+  offline.mockRestore();
+  await studio.links.moves.recover();
+  expect(studio.ctx.repos.projects.header(project.id)).toBeTruthy();
+  expect(laptop.ctx.repos.projects.header(project.id)).toBeNull();
+});
 
 it("sends files to a project on another computer with progress, and pauses, resumes, cancels and survives a restart", async () => {
   const { studio, laptop, account } = await paired();

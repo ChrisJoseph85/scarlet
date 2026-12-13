@@ -251,7 +251,10 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
     }
     const response=await links.request(peer, route+url.search,{method:c.req.method,headers:c.req.raw.headers,body:c.req.raw.body,signal:c.req.raw.signal});
     if (response.ok && c.req.method !== "GET" && c.req.method !== "HEAD" && /^\/api\/(?:projects|changes|media|notes|tasks)(?:\/|$)/.test(route)) {
-      links.invalidateCatalog(peer);
+      const trashed = c.req.method === "DELETE" ? /^\/api\/projects\/([\w-]+)$/.exec(route)?.[1] : undefined;
+      const restored = c.req.method === "POST" && /^\/api\/projects\/[\w-]+\/restore$/.test(route);
+      links.invalidateCatalog(peer, { trashed, restored });
+      if (trashed) links.sends.cancelProject(peer, trashed);
     }
     return response;
   });

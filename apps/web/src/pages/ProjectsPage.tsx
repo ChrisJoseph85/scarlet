@@ -57,7 +57,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   const trashMoves = useLibraryTrash(s => s.moves);
   // Keep the current batch checked. A new selection skips any move started from a project's menu.
   const selectable = useMemo(() => !busy && trashMoves.size
-    ? projects.filter(p => !trashMoves.has(libraryKey(p))) : projects, [projects, trashMoves, busy]);
+    ? projects.filter(p => trashMoves.get(libraryKey(p)) !== "moving") : projects, [projects, trashMoves, busy]);
   const targets = useMemo(() => projects.filter(p => selected.has(libraryKey(p))), [projects, selected]);
   const count = targets.length;
 
@@ -129,9 +129,8 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     setBatchSize(count);
     setError("");
     if (action === "trash") {
-      const { trashed, failed, errors } = await trashLibraryProjects(targets);
+      const { trashed, failed } = await trashLibraryProjects(targets);
       setSelected(failed);
-      setError(errors.join(" · "));
       announceTrashed(trashed);
       trashChanged();
     } else {
@@ -190,10 +189,12 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
         </div>}
         {projects.map(p => {
           const key = libraryKey(p);
+          const trash = trashMoves.get(key);
           return <ProjectCard key={key} p={p} here={here} homes={homes} refresh={refresh}
             move={moves.find(m => m.projectId === p.id && m.source === (p.device?.id ?? here?.id))}
             onMove={reloadMoves} sends={sendsByProject.get(key)}
-            notice={notice} selected={selected.has(key)} selecting={count > 0 || busy} trashing={trashMoves.get(key) === "moving"}
+            notice={notice} selected={selected.has(key)} selecting={count > 0 || busy} trashing={trash === "moving"}
+            trashError={typeof trash === "object" ? trash.error : undefined}
             onSelect={select} lastEdited={relTime(p.updatedAt)} />;
         })}
       </div>
@@ -238,7 +239,7 @@ export function ProjectsPage() {
     if (!trashMoves.size) return;
     const listed = new Set(catalog.map(libraryKey));
     for (const [key, state] of trashMoves) {
-      if (state === "moved" && !listed.has(key)) setTrashMove(key);
+      if (state !== "moving" && !listed.has(key)) setTrashMove(key);
     }
   }, [catalog, trashMoves]);
   const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);

@@ -3,7 +3,7 @@ import { tabKey } from "./projectTabs";
 
 // The menu and selection bar can both act on a project, even across library view changes.
 // Keep a successful remote move hidden until the linked computer's catalog catches up.
-type Move = "moving" | "moved";
+type Move = "moving" | "moved" | { error: string };
 export const useLibraryTrash = create<{ moves: ReadonlyMap<string, Move> }>(() => ({ moves: new Map() }));
 
 export function setTrashMove(key: string, state?: Move) {

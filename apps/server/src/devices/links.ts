@@ -182,6 +182,7 @@ export class DeviceLinks {
   private health = new Map<string, PeerHealth>();
   private probing = new Map<string, Promise<boolean>>();
   private polling = new Map<string, Promise<DeviceProjects>>();
+  private catalogRevision = 0;
   private greeting = new Map<string, Promise<void>>();
   private listed = 0;
   /** Computers that failed live verification: retried with adaptive backoff, or immediately on Reconnect. */
@@ -362,6 +363,7 @@ export class DeviceLinks {
       const row = this.rowByNode(node);
       if (row && !row.removed && this.enabled()) {
         this.sends.wakePeer(row.id);
+        this.videoRequests.retryCancellations(row.id);
         void this.moves.recover().catch(() => {});
         this.arrivals.checkNow();
       }
@@ -392,11 +394,23 @@ export class DeviceLinks {
   }
 
   /** Mark a peer's cached project catalog stale after a remote mutation so the next library read refreshes it. */
-  invalidateCatalog(peerId: string) {
+  invalidateCatalog(peerId: string, { trashed, restored }: { trashed?: string; restored?: boolean } = {}) {
     const row = this.row(peerId);
     if (!row) return;
     const h = this.health.get(row.node);
     if (h) h.catalogFetchedAt = 0;
+    // Discard reads started before Trash or Undo. Ordinary edits keep sharing the current poll.
+    if (trashed || restored) this.polling.delete(peerId);
+    if (!trashed) return;
+    // The other computer confirmed Trash. Stop showing it even if the next refresh takes a while.
+    this.catalogRevision++;
+    if (!row.projects) return;
+    const projects = JSON.parse(row.projects) as DeviceProjects["projects"];
+    const remaining = projects.filter(p => p.id !== trashed);
+    if (remaining.length === projects.length) return;
+    this.ctx.db.prepare("UPDATE device_peers SET projects=? WHERE id=? AND node=? AND removed=0")
+      .run(JSON.stringify(remaining), peerId, row.node);
+    this.notifyChanged(true);
   }
 
   private peerStatus(row: PeerRow): PeerConnectionStatus {
@@ -1039,10 +1053,15 @@ export class DeviceLinks {
     if (this.last.state === "NoState" && !this.lastError && this.net && this.signedIn()) {
       await this.refresh();
     }
+    const revision = this.catalogRevision;
     const results = await Promise.all(this.rows().map(row => this.catalogForRow(row, options)));
-    // A slow reply from one computer can outlive the removal of another.
-    const visible = new Set(this.rows().map(row => row.id));
-    return results.filter(result => visible.has(result.id));
+    // A slow reply from one computer can outlive a project or computer removed from another.
+    const visible = new Map(this.rows().map(row => [row.id, row]));
+    return results.flatMap(result => {
+      const row = visible.get(result.id);
+      if (!row) return [];
+      return revision === this.catalogRevision ? [result] : [{ ...result, projects: JSON.parse(row.projects || "[]") as DeviceProjects["projects"] }];
+    });
   }
 
   async transferDestination(id: string, projectId: string) {
@@ -1076,14 +1095,14 @@ export class DeviceLinks {
   private fetchCatalog(row: PeerRow): Promise<DeviceProjects> {
     const existing = this.polling.get(row.id);
     if (existing) return existing;
-    const job = this.doFetchCatalog(row).finally(() => {
+    const job: Promise<DeviceProjects> = this.doFetchCatalog(row, () => this.polling.get(row.id) === job).finally(() => {
       if (this.polling.get(row.id) === job) this.polling.delete(row.id);
     });
     this.polling.set(row.id, job);
     return job;
   }
 
-  private async doFetchCatalog(row: PeerRow): Promise<DeviceProjects> {
+  private async doFetchCatalog(row: PeerRow, current: () => boolean): Promise<DeviceProjects> {
     const cachedProjects = () => {
       const latest = this.row(row.id);
       return JSON.parse(latest?.projects || "[]") as DeviceProjects["projects"];
@@ -1092,6 +1111,7 @@ export class DeviceLinks {
       const reply = await readReply<{ projects: unknown }>(
         await this.request(row.id, "/api/projects", { signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS) }, { skipOfflineMark: true }),
       );
+      if (!current()) return { ...peerIdentity(row), online: true, status: "online", projects: cachedProjects() };
       const projects = z.array(ProjectSummary).parse(reply.projects);
       const serialized = JSON.stringify(projects);
       const changed = serialized !== (this.row(row.id)?.projects ?? null);

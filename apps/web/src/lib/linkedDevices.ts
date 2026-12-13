@@ -96,6 +96,18 @@ function writeCache({ view, peers }: { view?: LinkedDevicesView; peers?: DeviceP
   }
 }
 
+// A confirmed Trash supersedes any catalog read started before the other computer replied.
+// Remove the project from the saved snapshot too, so reopening Projects can't bring it back.
+let catalogRevision = 0;
+export function removeCachedProject(device: string, project: string) {
+  catalogRevision++;
+  const { peers } = readCache();
+  if (!peers.some(peer => peer.id === device && peer.projects.some(p => p.id === project))) return;
+  writeCache({ peers: peers.map(peer => peer.id === device
+    ? { ...peer, projects: peer.projects.filter(p => p.id !== project) }
+    : peer) });
+}
+
 export function clearDeviceCache() {
   memoryCache = null;
   localDevice = null;
@@ -250,9 +262,10 @@ function pollDevices(catalog: boolean) {
       return;
     }
     catalogBusy = true;
+    const revision = catalogRevision;
     try {
       const projects = await deviceCall<{ devices: DeviceProjects[] }>("/projects?cached=1").catch(() => null);
-      if (!readers.size || catalogQueued) return;
+      if (!readers.size || catalogQueued || revision !== catalogRevision) return;
       const peers = Array.isArray(projects?.devices) ? projects.devices : undefined;
       if (peers) writeCache({ peers });
       catalogFailures = peers ? 0 : catalogFailures + 1;

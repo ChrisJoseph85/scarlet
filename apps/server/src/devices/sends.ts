@@ -265,7 +265,11 @@ export class FileSends {
     const saved: Saved = { id: randomUUID(), projectId, destination, paused: false, items };
     this.db.prepare("INSERT INTO linked_sends(id,job,worker) VALUES(?,?,?)").run(saved.id, JSON.stringify(saved), process.pid);
     // Told before the project opens there, so a request sent at once waits for them.
-    this.adopt(saved, await this.announce(saved));
+    const announced = await this.announce(saved);
+    // Trash can cancel a queued send before the other computer replies.
+    if (!this.links.ctx.shutdown.aborted && this.db.prepare("SELECT 1 FROM linked_sends WHERE id=? AND worker=?").get(saved.id, process.pid)) {
+      this.adopt(saved, announced);
+    }
   }
 
   /** What is still on its way to a project on `peer`, which asks: any engine's here, one that starts again included. */
@@ -319,6 +323,18 @@ export class FileSends {
 
   /** Stop sending. Files that arrived stay in the project, and any unfinished staged copy is deleted there. */
   cancel(id: string) {
+    this.stop(id);
+    return { sends: this.list() };
+  }
+
+  /** Include paused sends and those still waiting for the destination to acknowledge them. */
+  cancelProject(destination: string, projectId: string) {
+    const rows = this.db.prepare(`SELECT id FROM linked_sends
+      WHERE json_extract(job,'$.destination')=? AND json_extract(job,'$.projectId')=?`).all(destination, projectId) as { id: string }[];
+    for (const { id } of rows) this.stop(id);
+  }
+
+  private stop(id: string) {
     const job = this.jobs.get(id);
     const row = !job ? this.db.prepare("SELECT job FROM linked_sends WHERE id=?").get(id) as { job: string } | undefined : undefined;
     const saved: Saved | undefined = job ?? (row ? JSON.parse(row.job) as Saved : undefined);
@@ -329,7 +345,6 @@ export class FileSends {
         if (!item.done && !isLink(item.source)) this.queueDiscard(item.importId, saved.destination);
       }
     }
-    return { sends: this.list() };
   }
 
   /** Immediately wake any transfers waiting on `peerId` when that computer comes back online. */
