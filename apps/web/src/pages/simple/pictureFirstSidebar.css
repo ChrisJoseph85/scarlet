@@ -171,7 +171,5 @@
 [data-workspace] .simple-rail .composer-actions :is(.composer-attach, .mic-ready, .composer-send) {
   width: 32px;
   height: 32px;
-  border-radius: 7px;
 }
-[data-workspace] .simple-rail .composer-actions .mic-ready { color: #d1d1d3; }
-[data-workspace] .simple-rail .composer-actions .composer-send:disabled { color: #a4a4a7; background: #343436; }
+[data-workspace] .simple-rail .composer-actions .composer-attach { border-radius: 7px; }

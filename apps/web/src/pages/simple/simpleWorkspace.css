@@ -28,10 +28,16 @@
   display: grid; place-items: center; flex: none; width: 30px; height: 30px; min-height: 30px; padding: 0; border-radius: 50%; box-shadow: none;
 }
 [data-workspace] .composer-actions .composer-attach { color: #d6d6d6; }
-[data-workspace] .composer-actions .mic-ready { background: transparent; color: #c4a6eb; }
+[data-workspace] .composer-actions .composer-attach:enabled:hover { background: #333; }
+[data-workspace] .composer-actions .mic-ready {
+  color: var(--color-fg); background: rgb(255 255 255 / 6%); border: 1px solid rgb(255 255 255 / 10%);
+}
 [data-workspace] .composer-actions .mic-ready svg { width: 17px; height: 17px; }
-[data-workspace] .composer-actions :is(.composer-attach, .mic-ready):enabled:hover { background: #333; }
-[data-workspace] .composer-actions .composer-send:disabled { opacity: 1; background: #353535; color: #898989; }
+[data-workspace] .composer-actions .mic-ready:enabled:hover { color: white; background: rgb(255 255 255 / 12%); }
+[data-workspace] .composer-actions .mic-ready:enabled:active { background: rgb(255 255 255 / 18%); }
+[data-workspace] .composer-actions .composer-send svg { stroke-width: 1.9; }
+[data-workspace] .composer-actions .composer-send:disabled { background: #363638; color: #939396; }
+[data-workspace] .composer-actions .composer-send:enabled:active { background: #d5d5d5; }
 [data-workspace] .composer-actions .composer-timeline-label,
 [data-workspace] .composer-actions .composer-aim-line {
   min-width: 0; font-size: 12px; line-height: 17px; color: var(--color-muted); font-variant-numeric: tabular-nums;
